@@ -182,7 +182,17 @@ scene.background = new Color(0x9a9da0);
 // 默认视角与 Blender 整体渲染机位一致（Blender 机位 (1.80,-2.52,1.60) → three (1.80,1.60,2.52)）
 const DEFAULT_VIEW = { pos: new Vector3(1.80, 1.60, 2.52), tgt: new Vector3(0.01, 0.94, 0.0) };
 camera.position.copy(DEFAULT_VIEW.pos);
-const controls = new OrbitControls(camera, canvas);
+// 拖动事件累积位移，每帧只积分一次，阻尼随时间而非事件频率变化。
+class WorkcellControls extends OrbitControls {
+  update(dt) {
+    if(this.gesture && dt===undefined && !TEST)return false;
+    if(dt!==undefined)this.dampingFactor=1-Math.exp(-15*Math.min(dt,.05));
+    return super.update(dt);
+  }
+}
+const controls = new WorkcellControls(camera, canvas);
+controls.addEventListener('start',()=>{controls.gesture=true;});
+controls.addEventListener('end',()=>{controls.gesture=false;});
 controls.target.copy(DEFAULT_VIEW.tgt);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -304,51 +314,52 @@ scene.add(bounceLight, bounceLight.target);
 const hemi = new HemisphereLight(0xe8eef7, 0x8a8781, 0.32);
 scene.add(hemi);
 
-// 同一帧、同一分辨率的颜色与深度。只在镜头焦平面后方柔化背景。
+// 保持 4× 多重采样和半浮点高光。场景只写一个颜色缓冲，房间的相机距离
+// 编在其 alpha 中（机台不透明像素为 1）。不用再解析、读取单独的深度纹理。
 const composerTarget = new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 });
-const previewTarget = new WebGLRenderTarget(1, 1, { type: HalfFloatType });
-const composer = new EffectComposer(renderer, composerTarget);
-composer.addPass(new RenderPass(scene, camera));
+composerTarget.resolveDepthBuffer = false;
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
 const output = new OutputPass();
 composer.addPass(output);
-for (const rt of [composer.readBuffer, composer.writeBuffer, previewTarget]) {
-  rt.depthTexture = new LIB.DepthTexture(rt.width, rt.height);
-}
+output.needsSwap = false;
 const lens = output.uniforms;
-Object.assign(lens, {
-  zMap: { value: null }, pixel: { value: new Vector2() },
-  clipRange: { value: new Vector2() }, focal: { value: 1 }, preview: { value: false },
-});
+Object.assign(lens, { pixel: { value: new Vector2() }, focal: { value: 1 } });
 output.material.fragmentShader = output.material.fragmentShader
   .replace('void main() {', `
-    uniform sampler2D zMap;
-    uniform vec2 pixel, clipRange;
+    uniform vec2 pixel;
     uniform float focal;
-    uniform bool preview;
-    float distanceAt(vec2 uv) {
-      float z = texture2D(zMap,uv).x;
-      return clipRange.x*clipRange.y / mix(clipRange.y,clipRange.x,z);
-    }
     vec3 photograph() {
-      vec3 center = texture2D(tDiffuse,vUv).rgb;
+      vec4 src = texture2D(tDiffuse, vUv);
       vec2 offset = vUv - .5;
-      if (!preview) {
-        float depth = distanceAt(vUv);
-        float blur = smoothstep(.25,1.55, depth-focal);
+      vec3 center = src.rgb;
+      float depth = src.a*64.;
+      // 机台、机械臂和文字全程在焦内。多重采样边缘保留原始覆盖率。
+      float blur = src.a < .24 ? smoothstep(.25,1.55,depth-focal) : 0.;
+      if (blur > .001) {
         vec3 sum = center, glow = vec3(0.);
         float weight = 1.;
         vec2 ray = vec2(1.,0.);
         for (int i=0; i<12; i++) {
           ray = mat2(-.73737,.67549,-.67549,-.73737)*ray;
           vec2 uv = vUv + ray*pixel*(1.2+blur*3.5)*sqrt((float(i)+.5)/12.);
-          vec3 c = texture2D(tDiffuse,uv).rgb;
-          // 不把远景颜色叠到前景轮廓或反向带出亮边。
-          float keep = 1.-smoothstep(.07,.24,abs(distanceAt(uv)-depth)/depth);
-          sum += c*keep;
+          vec4 c = texture2D(tDiffuse,uv);
+          float keep = 1.-smoothstep(.07,.24,abs(c.a-src.a)/max(src.a,.001));
+          sum += c.rgb*keep;
           weight += keep;
-          glow += clamp(c-1.08,0.,3.)*keep;
+          glow += clamp(c.rgb-1.08,0.,3.)*keep;
         }
         center = mix(center,sum/weight,blur*.96) + .105*glow/weight;
+      } else {
+        // 焦内只需一个像素半径，四向采样同时用于高光扩散与限幅细节增强。
+        vec3 l = texture2D(tDiffuse,vUv-vec2(pixel.x,0.)).rgb;
+        vec3 r = texture2D(tDiffuse,vUv+vec2(pixel.x,0.)).rgb;
+        vec3 u = texture2D(tDiffuse,vUv-vec2(0.,pixel.y)).rgb;
+        vec3 d = texture2D(tDiffuse,vUv+vec2(0.,pixel.y)).rgb;
+        vec3 detail = center-.25*(l+r+u+d);
+        center += clamp(detail*.19,-.045*center,vec3(.025));
+        center += .024*(clamp(l-1.08,0.,3.)+clamp(r-1.08,0.,3.)+
+                        clamp(u-1.08,0.,3.)+clamp(d-1.08,0.,3.));
       }
       float light = smoothstep(.04,1.2,dot(center,vec3(.213,.715,.072)));
       center = center*mix(vec3(.96,1.,1.065),vec3(1.035,1.,.97),light)+.009;
@@ -357,52 +368,141 @@ output.material.fragmentShader = output.material.fragmentShader
     void main() {`)
   .replace('texture2D( tDiffuse, vUv )', 'vec4(photograph(),1.)');
 
-let dragging = false, dragEndTimer = 0;
+// 灯光和环境贴图固定，平面上的标准材质只随法线、视线方向、底色和阴影变化。
+// 用同一套 three 标准材质生成半球方向查找表，保留视角相关反光。
+// 每个方向都计算一次纯黑和纯白的响应，运行时按原纹理线性还原漫反射。
+function cachePlanarLight(floor, walls) {
+  const size=256;
+  const lut=new WebGLRenderTarget(4*size,7*size,{type:HalfFloatType,depthBuffer:false});
+  const studio=new Scene(), view=new PerspectiveCamera();
+  studio.environment=scene.environment;
+  studio.environmentIntensity=scene.environmentIntensity;
+  const sun=keyLight.clone();
+  sun.castShadow=false;
+  for(const light of [sun,fillLight.clone(),bounceLight.clone(),hemi.clone()]){
+    studio.add(light);
+    if(light.target)studio.add(light.target);
+  }
+  const plate=new Mesh(new PlaneGeometry(2,2),new MeshStandardMaterial());
+  plate.frustumCulled=false;
+  studio.add(plate);
+  const m=plate.material;
+  m.onBeforeCompile = shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>',
+      'vec4 mvPosition=vec4(position.xy,-1.,1.); gl_Position=vec4(position.xy,0.,1.);');
+    shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_begin>',`
+      vec2 tile=gl_FragCoord.xy/256.;
+      float row=floor(tile.y);
+      vec2 p=(fract(tile)-.5)*2.04;
+      vec3 axis=row<.5?vec3(0,1,0):row<1.5?vec3(0,0,1):row<2.5?vec3(0,0,-1):
+        row<3.5?vec3(1,0,0):row<4.5?vec3(-1,0,0):row<5.5?vec3(0,1,0):vec3(0,-1,0);
+      vec3 normal=axis, nonPerturbedNormal=axis;
+      vec3 u=abs(axis.x)>.5?vec3(0,0,1):vec3(1,0,0);
+      vec3 ray=axis*(1.-dot(p,p))+2.*(u*p.x+cross(axis,u)*p.y);
+      float faceDirection=1.;
+      diffuseColor.rgb=vec3(mod(floor(tile.x),2.));
+      roughnessFactor=row<.5?.38:.88;
+      #define vViewPosition ray
+    `);
+  };
+  const prev=renderer.getRenderTarget();
+  renderer.setRenderTarget(lut);
+  renderer.setScissorTest(true);
+  for (const lit of [true,false]) {
+    sun.visible=lit;
+    const left=lit?0:2*size;
+    renderer.setScissor(left,0,2*size,7*size);
+    renderer.render(studio,view);
+  }
+  renderer.setScissorTest(false);
+  renderer.setRenderTarget(prev);
+  plate.geometry.dispose();
+  m.dispose();
+  for(const material of [floor,...walls]) {
+    const ground=material===floor, compile=material.onBeforeCompile, key=material.customProgramCacheKey();
+    material.customProgramCacheKey=()=>key+(ground?'ground':'wall');
+    material.onBeforeCompile=function(shader,gl){
+      compile.call(this,shader,gl);
+      shader.uniforms.lightTable={value:lut.texture};
+      const src=shader.fragmentShader;
+      const i=src.indexOf('#include <lights_physical_fragment>'), j=src.indexOf('#ifdef USE_SHEEN',i);
+      shader.fragmentShader='uniform sampler2D lightTable;\n'+src.slice(0,i).replace('void main() {',
+        '#include <shadowmask_pars_fragment>\nvoid main() {')+`
+        vec3 n=inverseTransformDirection(normal,viewMatrix);
+        vec3 v=normalize(cameraPosition-surfacePoint);
+        vec3 u=abs(n.x)>.5?vec3(0,0,1):vec3(1,0,0);
+        float row=${ground?'0.':'n.z>.5?1.:n.z<-.5?2.:n.x>.5?3.:n.x<-.5?4.:n.y>.5?5.:6.'};
+        vec2 q=vec2(dot(v,u),dot(v,cross(n,u)))/(1.+max(0.,dot(v,n)));
+        vec2 coord=(q/2.04+vec2(.5,row+.5))/vec2(4.,7.);
+        vec3 outgoingLight=mix(texture2D(lightTable,coord).rgb,
+          texture2D(lightTable,coord+vec2(.25,0.)).rgb,diffuseColor.rgb);
+        ${ground?`
+          float visibility=getShadowMask();
+          if(visibility<1.){
+            vec3 indirect=mix(texture2D(lightTable,coord+vec2(.5,0.)).rgb,
+              texture2D(lightTable,coord+vec2(.75,0.)).rgb,diffuseColor.rgb);
+            outgoingLight=mix(indirect,outgoingLight,visibility);
+          }`:''}
+      `+src.slice(j);
+    };
+  }
+}
+
+
+
+function configureBackdrop(room) {
+  // 先绘制实体，利用深度测试跳过被设备遮住的墙面、地面着色。
+  room.renderOrder = 10;
+  const seen = new Set();
+  room.traverse(o => {
+    if (!o.isMesh || o.material.transparent || seen.has(o.material)) return;
+    const m = o.material, compile = m.onBeforeCompile, key = m.customProgramCacheKey();
+    if (o.userData.keepShadow || m.map===tileTex) o.renderOrder=100;
+    else if(m.roughness===.88) o.renderOrder=90;
+    seen.add(m);
+    m.customProgramCacheKey = () => 'room-depth/' + key;
+    m.onBeforeCompile = function(shader, gl) {
+      compile.call(this,shader,gl);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+        '#include <opaque_fragment>\n gl_FragColor.a = min(.23, .015625 / gl_FragCoord.w);');
+    };
+  });
+}
+
+
 function resize() {
   camera.aspect = innerWidth / innerHeight;
   camera.fov = document.body.classList.contains("inspecting") ? fitFov(camera.aspect,30,1.46) : fitFov(camera.aspect);
   camera.updateProjectionMatrix();
+  frameState = '';
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight, false);
   composer.setPixelRatio(pixelRatio);
   composer.setSize(innerWidth, innerHeight);
-  const scale = Math.min(.85, Math.sqrt(790000 / (innerWidth * innerHeight)));
-  previewTarget.setSize(Math.round(innerWidth * scale), Math.round(innerHeight * scale));
-}
-addEventListener('resize', resize);
-function setDragging(v, delay = 0) {
-  clearTimeout(dragEndTimer);
-  if (v) dragging = true;
-  else dragEndTimer = setTimeout(() => { dragging = false; }, delay);
-}
-controls.addEventListener('start', () => setDragging(true));
-controls.addEventListener('end', () => setDragging(false, 180));
-
-let shadowState = '';
+  lens.pixel.value.set(1/composer.readBuffer.width,1/composer.readBuffer.height);
+}
+addEventListener('resize', resize);
+let shadowState = '', frameState = '';
 renderer.shadowMap.autoUpdate = false;
-function renderScene() {
+function renderScene(force = true) {
   // 光源与机台都不随观察者转动。仅在投影物变化时更新深度图。
   const state = [quality, DOORS.L.k, DOORS.R.k, M.gripper, ...M.angles,
     M.part?.z, M.part?.state, M.push?.type, M.push?.ext, M.placed.length, M.estop,
-    ...TYPES.flatMap(t => M.tubes[t].blocks.map(b => b.mesh.position.y))].join('/');
+    ...TYPES.map(t => M.tubes[t].blocks.map(b => b.mesh.position.y).join(','))].join('/');
   if (state !== shadowState) renderer.shadowMap.needsUpdate = true;
   shadowState = state;
-  const rt = dragging ? previewTarget : composer.readBuffer;
-  lens.zMap.value = rt.depthTexture;
-  lens.clipRange.value.set(camera.near, camera.far);
+  // 静止时不重复提交相同的画面。相机、屏幕、门、工件或画布变化仍会立即重绘。
+  const signature=[state, schoolDecalTex.version, pendTex.version, camera.fov, canvas.width, canvas.height, hmiTex.version,
+    M.mode, M.running, M.started, M.beltScroll, M.part?.shape, M.selType,
+    ...camera.position.toArray().map(x=>x.toFixed(7)),
+    ...controls.target.toArray().map(x=>x.toFixed(7))].join('/');
+  if(!force && frameState===signature)return;
+  frameState=signature;
   lens.focal.value = camera.position.distanceTo(controls.target);
-  lens.pixel.value.set(1/rt.width, 1/rt.height);
-  lens.preview.value = dragging;
-  if (dragging) {
-    renderer.setRenderTarget(rt);
-    renderer.render(scene, camera);
-    output.renderToScreen = true;
-    output.render(renderer, null, rt);
-  } else composer.render();
+  composer.render();
 }
 
-
-// 画质档位（?quality=high|balanced|fast），低帧率时自动降一档
+// 画质只在显式指定时更改。拖动、缩放和静止均走相同的渲染路径。
 const TIERS = ['high', 'balanced', 'fast'];
 let quality = TIERS.includes(params.get('quality')) ? params.get('quality') : 'high';
 function setQuality(q) {
@@ -417,16 +517,6 @@ function setQuality(q) {
   resize();
 }
 setQuality(quality);
-const perf = { sum: 0, n: 0, since: performance.now() / 1000 };
-function watchFrameTime(dt, now) {
-  if (params.has('quality') || dt > 0.25) return;
-  perf.sum += dt; perf.n++;
-  if (now - perf.since > 3 && perf.n > 45) {
-    if (perf.sum / perf.n > 1 / 52 && quality !== 'fast') setQuality(TIERS[TIERS.indexOf(quality) + 1]);
-    perf.sum = 0; perf.n = 0; perf.since = now;
-  }
-}
-
 /* =====================================================================
    3. 程序化纹理与材质
    ===================================================================== */
@@ -715,13 +805,15 @@ function drawPendant() {
 }
 
 // 波纹管纹理（机器人背后黑色线缆管）
-const conduitTex = makeCanvasTex(32, 8, (g, w, h) => {
-  g.fillStyle = '#17191c'; g.fillRect(0, 0, w, h);
-  for (let x = 0; x < w; x += 4) {
-    g.fillStyle = '#2c3035'; g.fillRect(x, 0, 2, h);
-  }
-}, { repeat: [34, 2] });
-
+const conduitTex = makeCanvasTex(64, 8, (g,w,h) => {
+  for (let i=0;i<w;i++) {
+    const light = 128 + Math.round(110*Math.cos(2*Math.PI*i/w));
+    g.fillStyle = 'rgb('+light+','+light+','+light+')';
+    g.fillRect(i,0,1,h);
+  }
+}, { repeat:[1,1] });
+conduitTex.colorSpace = LIB.NoColorSpace;
+
 // 3D 触摸屏画面（由 drawHMI 实时重绘）
 const hmiCanvas = document.createElement('canvas');
 hmiCanvas.width = 660; hmiCanvas.height = 440;
@@ -840,7 +932,7 @@ const MAT = {
   dark: new MeshStandardMaterial({ color: lin(0.016, 0.018, 0.021), roughness: 0.52, metalness: 0.35, envMapIntensity: 1.0 }),
   black: new MeshStandardMaterial({ color: lin(0.010, 0.011, 0.013), roughness: 0.60, metalness: 0.10, envMapIntensity: 1.0 }),
   rubber: new MeshStandardMaterial({ color: lin(0.012, 0.012, 0.014), roughness: 0.88, metalness: 0.0 }),
-  conduit: new MeshStandardMaterial({ color: lin(0.010, 0.011, 0.013), roughness: 0.33, metalness: 0.0, bumpMap: conduitTex, bumpScale: 0.9, envMapIntensity: 1.0 }),
+  conduit: new MeshStandardMaterial({ color: lin(0.018, 0.020, 0.024), roughness: 0.36, metalness: 0.0, map: conduitTex, bumpMap: conduitTex, bumpScale: 0.002, envMapIntensity: 1.0 }),
   greenCable: new MeshStandardMaterial({ color: 0x2aa851, roughness: 0.42, metalness: 0.05 }),
   redCable: new MeshStandardMaterial({ color: 0xc9312b, roughness: 0.45, metalness: 0.05 }),
   blueFitting: new MeshStandardMaterial({ color: 0x2f6fd0, roughness: 0.34, metalness: 0.1 }),
@@ -1007,6 +1099,7 @@ scene.add(world);
     float daylight = 1.-smoothstep(.3,5.7,length((surfacePoint.xy-vec2(1.75,1.7))*vec2(.95,1.35)));
     outgoingLight *= (.54+.86*daylight)*(.65+.35*smoothstep(0.,.68,surfacePoint.y));
   `);
+  cachePlanarLight(tileMat,[wallMat,wallSide]);
   const BZ = -2.86;
   box(room, 5.25, 3.2, 0.12, wallMat, -2.375, 1.6, BZ).receiveShadow = true;
   box(room, 1.25, 3.2, 0.12, wallMat, 4.375, 1.6, BZ).receiveShadow = true;
@@ -1906,23 +1999,24 @@ world.add(robot);
   cyl(robot, 0.125, 0.135, 0.12, MAT.white, 0, 0.074, 0, { seg: 48 });
   cyl(robot, 0.139, 0.142, 0.02, MAT.dark, 0, 0.022, 0, { seg: 48 });
 
-  // 底座接线盒（右侧，带 R1 MP 标签 + 电缆接头 + 下行电缆）
-  {
-    const bx = 0.166, by = 0.085, bz = -0.055;
-    box(robot, 0.075, 0.10, 0.16, MAT.consoleBody, bx, by, bz);
-    box(robot, 0.079, 0.012, 0.164, MAT.alu, bx, by + 0.044, bz);
-    const lbl = new Mesh(new PlaneGeometry(0.056, 0.028), MAT.r1Label);
-    lbl.position.set(bx + 0.0382, by - 0.006, bz); lbl.rotation.y = Math.PI / 2; lbl.userData.noAO = true;
-    robot.add(lbl);
-    // 两个金属电缆接头（朝 +Z）
-    cyl(robot, 0.014, 0.014, 0.022, MAT.steel, bx - 0.018, by + 0.02, bz + 0.088, { axis: 'z', seg: 16 });
-    cyl(robot, 0.011, 0.011, 0.02, MAT.steel, bx + 0.018, by + 0.02, bz + 0.088, { axis: 'z', seg: 16 });
-    // 黑色电缆从接头垂到台面
-    const boxCable = tube(robot, [[bx - 0.018, by + 0.02, bz + 0.10], [bx - 0.02, 0.045, bz + 0.112], [bx - 0.035, 0.005, bz + 0.10]], 0.009, MAT.rubber, 20, 10);
-    // 盒顶出线护套（接波纹管）
-    cyl(robot, 0.017, 0.019, 0.024, MAT.dark, bx - 0.01, by + 0.062, bz - 0.045, { seg: 16 });
-  }
-
+  // 机背接线盒与台面穿线口分开。灰、黑电缆接金属插座，粗波纹管由白色托片固定。
+  const deck = -R.pedestalH;
+  box(robot,.157,.115,.074,MAT.consoleBody,0,.071,-.155);
+  box(robot,.164,.009,.079,MAT.alu,0,.132,-.155);
+  for (const x of [-.064,.064]) for (const y of [.027,.114])
+    cyl(robot,.004,.004,.005,MAT.steel,x,y,-.193,{axis:'z',seg:8});
+  for (const [x,r,material] of [[-.023,.014,MAT.alu],[.023,.009,MAT.rubber]]) {
+    cyl(robot,r*1.25,r*1.25,.02,MAT.steel,x,.077,-.201,{axis:'z',seg:6});
+    cyl(robot,r,r,.022,MAT.steel,x,.077,-.222,{axis:'z',seg:24});
+    tube(robot,[[x,.077,-.231],[x,.074,-.255],[x,.048,-.278],[x,deck+.004,-.292]],r*.75,material,24,12);
+  }
+  box(robot,.114,.003,.106,MAT.black,0,deck+.001,-.312);
+  box(robot,.044,.078,.005,MAT.white,0,deck+.039,-.358);
+  box(robot,.044,.004,.039,MAT.white,0,deck+.002,-.38);
+  cyl(robot,.006,.006,.005,MAT.steel,0,deck+.006,-.38,{seg:6});
+  cyl(robot,.022,.019,.086,MAT.black,0,deck+.044,-.334,{seg:28});
+  cyl(robot,.025,.025,.006,MAT.white,0,deck+.062,-.334,{seg:32});
+
   // joint1（绕 Y 轴回转）
   const j1 = new Group(); j1.name = 'joint1'; robot.add(j1);
   cyl(j1, 0.122, 0.122, 0.012, MAT.black, 0, 0.138, 0, { seg: 48 });
@@ -1932,11 +2026,6 @@ world.add(robot);
   // 黄色三角警示贴
   const warn = new Mesh(new PlaneGeometry(0.034, 0.034), MAT.warningLabel);
   warn.position.set(0.0, 0.212, 0.1010); warn.userData.noAO = true; j1.add(warn);
-  // 底座 → 肩部的粗黑波纹管
-  const conduit1 = tube(j1, [
-    [0.15, 0.135, -0.095], [0.155, 0.19, -0.175], [0.10, 0.285, -0.228], [0.03, 0.335, -0.20], [0.0, 0.345, -0.158],
-  ], 0.025, MAT.conduit, 44, 14);
-
   // joint2（绕 X 轴俯仰，肩部）
   const j2 = new Group(); j2.name = 'joint2'; j2.position.set(0, R.shoulderY, 0); j1.add(j2);
   cyl(j2, 0.095, 0.095, 0.225, MAT.white, 0, 0, 0, { axis: 'x', seg: 48 });
@@ -1954,14 +2043,10 @@ world.add(robot);
     d.userData.noAO = true;
     j2.add(d);
   }
-  // 大臂背面粗黑波纹管线缆
-  const conduit2 = tube(j2, [
-    [0.0, -0.075, -0.128], [0.0, 0.03, -0.158], [0.0, 0.22, -0.136], [0.0, 0.40, -0.108], [0.0, 0.475, -0.085],
-  ], 0.027, MAT.conduit, 48, 16);
-  // 大臂线缆卡箍（套在波纹管上，黑色橡皮套 + 小支架）
-  cyl(j2, 0.036, 0.036, 0.042, MAT.black, 0, 0.205, -0.136, { seg: 22 });
-  box(j2, 0.03, 0.03, 0.055, MAT.dark, 0, 0.205, -0.088);
-
+  // 大臂背面的第一道夹箍。
+  box(j2,.042,.031,.053,MAT.steel,0,.226,-.100);
+  hoseClip(j2,.226,-.143);
+
   // joint3（绕 X 轴俯仰，肘部）
   const j3 = new Group(); j3.name = 'joint3'; j3.position.set(0, R.L1, 0); j2.add(j3);
   cyl(j3, 0.082, 0.082, 0.19, MAT.white, 0, 0, 0, { axis: 'x', seg: 48 });
@@ -1979,13 +2064,14 @@ world.add(robot);
     d.userData.noAO = true;
     j3.add(d);
   }
-  // 小臂背面波纹管 + 束带
-  const conduit3 = tube(j3, [
-    [0.0, -0.085, -0.092], [0.0, 0.02, -0.098], [0.0, 0.18, -0.086], [0.0, 0.31, -0.078], [0.0, 0.37, -0.066],
-  ], 0.021, MAT.conduit, 40, 14);
-  cyl(j3, 0.030, 0.030, 0.036, MAT.black, 0, 0.205, -0.087, { seg: 22 });
-  box(j3, 0.026, 0.026, 0.042, MAT.dark, 0, 0.205, -0.043);
-
+  // 实拍中肘顶第二道固定夹随小臂转动，末端是黑护套和白色扎带。
+  box(j3,.046,.04,.044,MAT.steel,0,.044,-.088);
+  hoseClip(j3,.044,-.126);
+  box(j3,.027,.036,.028,MAT.dark,0,.336,-.074);
+  cyl(j3,.021,.022,.071,MAT.black,0,.336,-.099,{seg:28});
+  cyl(j3,.023,.023,.006,MAT.white,0,.338,-.099,{seg:32});
+  cyl(j3,.015,.021,.019,MAT.rubber,0,.381,-.099,{seg:24});
+
   // joint4（绕 Y 轴，腕部回转）
   const j4 = new Group(); j4.name = 'joint4'; j4.position.set(0, R.L2, 0); j3.add(j4);
   cyl(j4, 0.062, 0.062, 0.01, MAT.dark, 0, -0.032, 0, { seg: 36 });
@@ -2006,11 +2092,6 @@ world.add(robot);
   // 夹爪本体
   rbox(j6, 0.15, 0.048, 0.07, 0.01, MAT.dark, 0, 0.028, 0);
   box(j6, 0.128, 0.006, 0.022, MAT.steel, 0, 0.006, 0);
-  // 实拍可见的腕端双气管，固定于法兰接头。
-  for(const side of [-1,1]){
-    tube(j6,[[side*.036,.034,-.054],[side*.045,.026,-.082],[side*.024,-.008,-.108],
-      [side*.012,-.074,-.095],[side*.009,-.084,-.044]],.0044,MAT.blueFitting,24,8);
-  }
   // 两个蓝色气动快插接头
   cyl(j6, 0.008, 0.008, 0.02, MAT.blueFitting, 0.036, 0.034, -0.044, { axis: 'z', seg: 14 });
   cyl(j6, 0.008, 0.008, 0.02, MAT.blueFitting, -0.036, 0.034, -0.044, { axis: 'z', seg: 14 });
@@ -2046,7 +2127,8 @@ function setJointAngles(arr) {
   RJ.j3.rotation.x = arr[2] * DEG;
   RJ.j4.rotation.y = arr[3] * DEG;
   RJ.j5.rotation.x = arr[4] * DEG;
-  RJ.j6.rotation.y = arr[5] * DEG;
+  RJ.j6.rotation.y = arr[5] * DEG;
+  updateHose(RJ.j1.rotation.y, RJ.j2.rotation.x, RJ.j3.rotation.x);
 }
 function graspOffset() {
   const type = M.part?.shape || M.lastShape;
@@ -2378,6 +2460,7 @@ function mergeStaticGroup(root, opts = {}) {
         if (opts.noCast) mesh.castShadow = false;
       }
       mesh.name = 'static_' + (material.name || 'mat');
+      mesh.matrixAutoUpdate = false;
       root.add(mesh);
       after++;
     }
@@ -2389,9 +2472,13 @@ function optimizeScene() {
   const run = (label, root, opts) => { const r = mergeStaticGroup(root, opts); if (r) stats.push([label, r.before, r.after]); };
   const roomG = scene.getObjectByName('room');
   if (roomG) roomG.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = !!o.userData.keepShadow; } });
-  run('room', roomG, { noCast: true });
+  run('room', roomG, { noCast: true });
+  configureBackdrop(roomG);
   const bench = world.getObjectByName('bench');
+  // 先让机械臂和台上装置写入深度，避免重复计算被它们遮挡的拉丝金属。
+  bench.renderOrder=4;
   run('bench', bench, { stopGroups: new Set([DOORS.L.group, DOORS.R.group, DOORS.interior]) });
+  DOORS.interior.renderOrder=5;
   run('electrical', DOORS.interior);
   run('doorL', DOORS.L.group); run('doorR', DOORS.R.group);
   run('conveyor', world.getObjectByName('conveyor'), { skipMeshes: new Set([...(function () { const arr = []; world.getObjectByName('conveyor').traverse((o) => { if (o.isMesh && o.material === sensorLedMat) arr.push(o); }); return arr; })()]) });
@@ -2410,7 +2497,144 @@ function optimizeScene() {
   for (const s of stats) { tb += s[1]; ta += s[2]; }
   console.log('[optimize] merged static meshes:', stats.map((s) => s[0] + ' ' + s[1] + '→' + s[2]).join(', '), '| total', tb, '→', ta);
 }
-optimizeScene();
+optimizeScene();
+
+function hoseClip(parent,y,z) {
+  cyl(parent,.036,.036,.031,MAT.black,0,y,z,{seg:36});
+  for (const delta of [-.015,.015])
+    cyl(parent,.039,.039,.004,MAT.dark,0,y+delta,z,{seg:36});
+  cyl(parent,.024,.024,.039,MAT.rubber,0,y,z,{seg:32});
+}
+
+// 照片 62–64、85 和视频 20.5、27 秒。台面端不跟腰转，肘顶与腕端在小臂坐标系。
+// 各固定点之间按实拍投影拟合柔性弧线，尺寸是画面估值。
+function flexibleLine(parent,name,material,knots,radius,sides,segments) {
+  const path = new CatmullRomCurve3(knots);
+  const steps = (knots.length-1)*segments;
+  const pts = Array.from({length:steps+1},()=>new Vector3());
+  const geo = new LIB.BufferGeometry(), count = pts.length*sides;
+  function buffer(name,size) {
+    const a = new LIB.BufferAttribute(new Float32Array(count*size),size);
+    geo.setAttribute(name,a.setUsage(LIB.DynamicDrawUsage));
+    return a;
+  }
+  const pos=buffer('position',3), normal=buffer('normal',3), uv=buffer('uv',2);
+  const indices=[], cs=[], sn=[];
+  for (let j=0;j<sides;j++) {
+    cs[j]=Math.cos(j*2*Math.PI/sides);
+    sn[j]=Math.sin(j*2*Math.PI/sides);
+    for(let i=0;i<steps;i++){
+      const a=i*sides+j, b=i*sides+(j+1)%sides;
+      indices.push(a,b,a+sides,b,b+sides,a+sides);
+    }
+  }
+  geo.setIndex(indices);
+  const mesh = new Mesh(geo,material);
+  mesh.name=name;
+  mesh.castShadow=mesh.receiveShadow=true;
+  mesh.frustumCulled=false;
+  parent.add(mesh);
+  const tangent=new Vector3(), N=new Vector3(), B=new Vector3(), dir=new Vector3();
+  return ()=>{
+    for(let i=0;i<=steps;i++)path.getPoint(i/steps,pts[i]);
+
+    // 平行移动截面，按实际弧长布置波纹。只更新预分配的顶点，不重建网格。
+    N.set(1,0,0);
+    let length=0;
+    for(let i=0;i<=steps;i++){
+      const p=pts[i];
+      if(i)length+=p.distanceTo(pts[i-1]);
+      tangent.subVectors(pts[Math.min(i+1,steps)],pts[Math.max(0,i-1)]).normalize();
+      B.crossVectors(tangent,N).normalize();
+      N.crossVectors(B,tangent);
+      for(let j=0;j<sides;j++){
+        const k=i*sides+j;
+        dir.copy(N).multiplyScalar(cs[j]).addScaledVector(B,sn[j]);
+        normal.setXYZ(k,dir.x,dir.y,dir.z);
+        pos.setXYZ(k,p.x+radius*dir.x,p.y+radius*dir.y,p.z+radius*dir.z);
+        uv.setXY(k,length/.0058,j/sides);
+      }
+    }
+    pos.needsUpdate=normal.needsUpdate=uv.needsUpdate=true;
+  };
+}
+
+const updateHose = (() => {
+  const X = new Vector3(1,0,0), Y = new Vector3(0,1,0);
+  const points=n=>Array.from({length:n},()=>new Vector3());
+  const knots=points(25);
+  const main=flexibleLine(robot,'robotHose',MAT.conduit,knots,.015,16,7);
+  // 白色扎带以下，两根气管从护套口绕到夹爪的快插接头，端点跟随法兰。
+  const leads=[-1,1].map(side=>{
+    const p=points(10);
+    return {side,p,update:flexibleLine(RJ.j3,'wristAir'+side,MAT.blueFitting,p,.0044,10,4)};
+  });
+  let wristState='';
+  function updateLeads(){
+    const roll=RJ.j4.rotation.y, pitch=RJ.j5.rotation.x, spin=RJ.j6.rotation.y;
+    const state=[roll,pitch,spin].join('/');
+    if(state===wristState)return;
+    wristState=state;
+    for(const {side,p,update} of leads){
+      p[0].set(side*.006,.005,-.099);
+      p[1].set(side*.006,.026,-.101);
+      for(let i=1;i<=5;i++){
+        const t=i/5;
+        const radial=.103+(.02+side*.006)*Math.sin(Math.PI*t);
+        p[i+1].set(side*(.006+.016*t),.026+.043*t,-radial)
+          .applyAxisAngle(Y,spin*t*t).applyAxisAngle(X,pitch*t)
+          .applyAxisAngle(Y,roll*t);
+      }
+      for(let i=7;i<=9;i++)p[i].set(side*.036,R.wristToFlange+.034,-.054-(9-i)*.015)
+        .applyAxisAngle(Y,spin).applyAxisAngle(X,pitch).applyAxisAngle(Y,roll);
+      for(const point of p)point.add(RJ.j4.position);
+      update();
+    }
+  }
+  const elbow=new Vector3();
+  let lastYaw,lastArm,lastBend;
+  return (yaw,arm,bend)=>{
+    updateLeads();
+    if(yaw===lastYaw && arm===lastArm && bend===lastBend)return;
+    lastYaw=yaw; lastArm=arm; lastBend=bend;
+    // 沿底座外周绕行，避免首尾直线在腰部转动时穿过电机。
+    knots[0].set(0,-R.pedestalH+.08,-.334);
+    knots[1].set(0,.094,-.334);
+    for(let i=1;i<=6;i++){
+      const t=i/6, a=yaw*t*t*(3-2*t);
+      const r=.334-.126*t*t*(3-2*t);
+      const lift=Math.max(0,arm-.55)*.32*t*t;
+      knots[i+1].set(-r*Math.sin(a)*Math.cos(lift),.094+.265*t+r*Math.sin(lift),
+        -r*Math.cos(a)*Math.cos(lift));
+    }
+    const upper=(i,y,z)=>knots[i].set(0,y,z).applyAxisAngle(X,arm).add(RJ.j2.position);
+    knots[8].set(0,0,-.202).applyAxisAngle(X,arm*.75+.44).add(RJ.j2.position);
+    upper(9,.193,-.143);
+    upper(10,.226,-.143);
+    upper(11,.263,-.146);
+    const reverse=MathUtils.smoothstep(-bend,0,.52);
+    upper(12,.371-.07*reverse,-.157);
+    elbow.copy(RJ.j3.position).applyAxisAngle(X,arm).add(RJ.j2.position);
+    // 在肩、肘两坐标系间沿肘壳外侧转弯，弯曲时保留顶部余量。
+    for(let i=0;i<=4;i++){
+      const t=i/4, r=.15+.019*Math.sin(Math.PI*t)*MathUtils.smoothstep(bend,1,2)-.024*t*t;
+      knots[13+i].set(0,(t-1)*(.055+.074*reverse),-r).applyAxisAngle(X,arm+bend*t).add(elbow);
+    }
+    const fore=(i,x,y,z)=>knots[i].set(x,y,z).applyAxisAngle(X,arm+bend).add(elbow);
+    fore(18,0,.044,-.126);
+    fore(19,.016,.085,-.127);
+    const bow=.055+.088*MathUtils.smoothstep(bend,.93,1.88);
+    fore(20,bow*.78,.15,-.154);
+    fore(21,bow,.201,-.152);
+    fore(22,bow*.53,.261,-.123);
+    fore(23,.009,.298,-.099);
+    fore(24,0,.339,-.099);
+    for(let i=8;i<knots.length;i++)knots[i].applyAxisAngle(Y,yaw);
+    main();
+  };
+})();
+
+
 
 
 
@@ -2509,8 +2733,10 @@ function syncProgram(){
     });
   }
   if(film.enabled){
-    if(+$('videoTime').value!==M.runtime)$('videoTime').value=M.runtime;
-    $('videoTime').disabled=M.estop||M.mode==='manual'||!!M.tween;
+    const slider=$('videoTime');
+    if(Math.abs(+slider.value-M.runtime)>.0049)slider.value=M.runtime;
+    const disabled=M.estop||M.mode==='manual'||!!M.tween;
+    if($('videoTime').disabled!==disabled)$('videoTime').disabled=disabled;
     setText($('filmLabel'),M.runtime.toFixed(1)+' / 51.8 s','filmClock');
   }
 }
@@ -3034,7 +3260,7 @@ function onStop() {
    7. 3D 触摸屏画面（装饰 + 同步部分状态）
    ===================================================================== */
 function drawHMI() {
-  const g = hmiCanvas.getContext('2d');
+  const g = hmiCanvas.getContext('2d',{willReadFrequently:true});
   const w = 660, h = 440;
   const rr = (x, y, ww, hh, r) => {
     g.beginPath();
@@ -3181,6 +3407,35 @@ const ioEls = {};
   }
 }
 
+// 手动输入可能把小臂折回到台面出线口。逐段用外壳包围体检查管壁，
+// 只拦截发生干涉的姿态，不修改各轴的行程或自动程序点位。
+function hoseClear(angles) {
+  const [yaw,arm,bend]=angles.map(v=>v*DEG);
+  updateHose(yaw,arm,bend);
+  const p=new Vector3(),q=new Vector3();
+  const X=new Vector3(1,0,0),Y=new Vector3(0,1,0);
+  const pos=robot.getObjectByName('robotHose').geometry.attributes.position;
+  const margin=.017;
+  const boxHit=(y,z,w,h,d)=>Math.hypot(Math.max(0,Math.abs(p.x)-w),
+    Math.max(0,Math.abs(p.y-y)-h),Math.max(0,Math.abs(p.z-z)-d))<margin;
+  const cylinderHit=(r,halfLen)=>Math.abs(p.x)<halfLen+margin && Math.hypot(p.y,p.z)<r+margin;
+  for(let i=0;i<pos.count;i+=16){
+    p.fromBufferAttribute(pos,i).add(q.fromBufferAttribute(pos,i+8)).multiplyScalar(.5);
+    if(p.y< -R.pedestalH+margin || boxHit(.086,-.16,.084,.056,.045))return false;
+    p.applyAxisAngle(Y,-yaw);
+    if(boxHit(.26,-.005,.12,.125,.105)||boxHit(.21,-.118,.045,.025,.015)||
+      (p.y<.15 && Math.hypot(p.x,p.z)<.142+margin))return false;
+    p.sub(RJ.j2.position).applyAxisAngle(X,-arm);
+    if(cylinderHit(.095,.138)||boxHit(.225,0,.0675,.25,.075))return false;
+    p.sub(RJ.j3.position).applyAxisAngle(X,-bend);
+    if(cylinderHit(.082,.12)||boxHit(.175,0,.0575,.21,.0625))return false;
+    p.sub(RJ.j4.position);
+    if(p.length()<.062+margin)return false;
+  }
+  return true;
+}
+
+
 // 手动关节滑杆
 const jointRows = [];
 {
@@ -3197,7 +3452,13 @@ const jointRows = [];
     slider.addEventListener('input', () => {
       if (M.mode !== 'manual' || M.estop || M.tween) return;
       const arr = M.angles.slice();
-      arr[i] = parseFloat(slider.value);
+      arr[i] = parseFloat(slider.value);
+      if (i<3 && !hoseClear(arr)) {
+        setJointAngles(M.angles);
+        slider.value=M.angles[i];
+        showToast('该姿态会挤压波纹管，已保留上一个位置');
+        return;
+      }
       M.manualDirty = true;
       setJointAngles(arr);
       label.textContent = arr[i].toFixed(1) + '°';
@@ -3442,7 +3703,8 @@ canvas.addEventListener('pointerdown', (ev) => {
     controls.enabled = false;
   }
 }, { capture: true });
-canvas.addEventListener('pointermove', (ev) => {
+canvas.addEventListener('pointermove', (ev) => {
+  if (ev.buttons) return;
   if (hmiDown || doorDown) return;
   const hit = pickHMI(ev);
   const hover = hit ? hit.hover : null;
@@ -3542,11 +3804,11 @@ function frame() {
     updateMachine(dtReal);
     stepAnimations(dtReal);
     updateVisuals();
-    controls.update();
+    controls.update(dtReal);
     clampView();
     syncUI();
-    renderScene();
-    watchFrameTime(dtReal, now);
+    renderScene(frameCount < 3);
+
   } else {
     updateVisuals();
     controls.update();
