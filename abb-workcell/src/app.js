@@ -18,9 +18,9 @@ const {
   BoxGeometry, CylinderGeometry, SphereGeometry, PlaneGeometry, CircleGeometry, TorusGeometry, TubeGeometry,
   LatheGeometry, ExtrudeGeometry, Shape, Path, CatmullRomCurve3, MeshStandardMaterial, MeshPhysicalMaterial,
   MeshBasicMaterial, CanvasTexture, PMREMGenerator, ACESFilmicToneMapping, PCFSoftShadowMap, SRGBColorSpace,
-  RepeatWrapping, HemisphereLight, DirectionalLight, Fog, MathUtils, EffectComposer, RenderPass,
+  RepeatWrapping, DoubleSide, HemisphereLight, DirectionalLight, Fog, MathUtils, EffectComposer, RenderPass,
   GTAOPass, UnrealBloomPass, OutputPass, RoomEnvironment, RoundedBoxGeometry, OrbitControls,
-  HalfFloatType, WebGLRenderTarget
+  HalfFloatType, WebGLRenderTarget, InstancedMesh, Matrix4, Raycaster
 } = LIB;
 
 /* =====================================================================
@@ -59,12 +59,12 @@ const CONFIG = {
   workpiece: { radius: 0.028, height: 0.044 },  // 工件：圆柱形，直径 56mm，高 44mm
 
   tray: {
-    centerX: 0.36, centerZ: 0.10,
+    centerX: 0.44, centerZ: 0.10,
     floorY: 0.872,                // 料位底面高度（= 料盘底板顶面）
-    cols: [0.292, 0.428],         // 2 列料位 X（相对机器人底座，向前方伸出）
-    rows: [0.2575, 0.1525, 0.0475, -0.0575], // 4 排料位 Z
+    cols: [0.34, 0.44, 0.54],     // 九宫格 3 列料位 X
+    rows: [0.20, 0.10, 0.00],     // 九宫格 3 排料位 Z（从前往后）
     // 码放顺序：[列, 排]；默认从前往后、从左到右
-    order: [[0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2], [0, 3], [1, 3]],
+    order: [[0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [2, 1], [0, 2], [1, 2], [2, 2]],
   },
 
   timings: {                      // 各步时长（秒，1× 速度时）
@@ -359,39 +359,164 @@ const floorTex = makeCanvasTex(512, 512, (g, w, h) => {
   }
 }, { repeat: [14, 14] });
 
-// 绿色 PVC 传送带
+// 深绿 PVC 传送带（细菱形织物纹）
 const beltTex = makeCanvasTex(256, 256, (g, w, h) => {
-  g.fillStyle = '#147f49'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#0b5733'; g.fillRect(0, 0, w, h);
   const r = rng(31);
-  for (let i = 0; i < 2600; i++) {
-    const dark = r() > 0.5;
-    g.fillStyle = dark ? 'rgba(6,60,33,0.10)' : 'rgba(120,230,170,0.06)';
-    g.fillRect(r() * w, r() * h, 1 + r() * 2, 1 + r() * 2);
+  // 菱形细织物纹
+  g.lineWidth = 1;
+  for (let k = -256; k < 512; k += 8) {
+    g.strokeStyle = 'rgba(190,255,215,0.05)';
+    g.beginPath(); g.moveTo(k, 0); g.lineTo(k + 256, 256); g.stroke();
+    g.strokeStyle = 'rgba(0,0,0,0.16)';
+    g.beginPath(); g.moveTo(k, 256); g.lineTo(k + 256, 0); g.stroke();
   }
-  // 织物纹理：细横线
-  g.strokeStyle = 'rgba(0,40,20,0.08)'; g.lineWidth = 1;
-  for (let y = 4; y < h; y += 7) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
-  // 人字纹（便于观察皮带运动方向）
-  g.strokeStyle = 'rgba(5,58,32,0.5)'; g.lineWidth = 9; g.lineJoin = 'miter';
+  for (let i = 0; i < 2400; i++) {
+    g.fillStyle = r() > 0.5 ? 'rgba(0,0,0,0.11)' : 'rgba(110,210,150,0.05)';
+    g.fillRect(r() * w, r() * h, 1.5, 1.5);
+  }
+  // 很淡的 V 形接缝（便于看出皮带运动）
+  g.strokeStyle = 'rgba(3,34,19,0.32)'; g.lineWidth = 5; g.lineJoin = 'miter';
   for (let k = -128; k < 300; k += 128) {
     g.beginPath(); g.moveTo(-12, k + 10); g.lineTo(128, k + 78); g.lineTo(268, k + 10); g.stroke();
   }
-  // 两侧边线
-  g.fillStyle = 'rgba(4,50,28,0.35)'; g.fillRect(0, 0, 5, h); g.fillRect(w - 5, 0, 5, h);
+  g.fillStyle = 'rgba(2,30,17,0.45)'; g.fillRect(0, 0, 4, h); g.fillRect(w - 4, 0, 4, h);
 }, { repeat: [1, 6] });
 
-// 机器人大臂上的 ABB / IRB 1200 字样（丝印）
-const abbDecalTex = makeCanvasTex(512, 256, (g) => {
-  g.clearRect(0, 0, 512, 256);
+// 大臂侧面：上方圆形校徽 + 下方红色书法体竖排“天津剑儒自动化培训学校”
+const schoolDecalTex = makeCanvasTex(256, 1280, (g, w, h) => {
+  g.clearRect(0, 0, w, h);
+  // 圆形校徽
+  const cx = 128, cy = 136, R0 = 96;
+  g.fillStyle = '#7c1f1a'; g.beginPath(); g.arc(cx, cy, R0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#f3e9d6'; g.beginPath(); g.arc(cx, cy, R0 - 13, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#7c1f1a'; g.lineWidth = 3.5; g.beginPath(); g.arc(cx, cy, R0 - 27, 0, Math.PI * 2); g.stroke();
+  // 环上小字
+  g.fillStyle = '#7c1f1a'; g.font = '700 15px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const ringText = '天津剑儒自动化培训学校';
+  for (let i = 0; i < ringText.length; i++) {
+    const a = -Math.PI * 0.88 + (i / (ringText.length - 1)) * Math.PI * 0.76;
+    g.save(); g.translate(cx + Math.cos(a) * (R0 - 20), cy + Math.sin(a) * (R0 - 20)); g.rotate(a + Math.PI / 2); g.fillText(ringText[i], 0, 0); g.restore();
+  }
+  g.font = '700 9px Arial, sans-serif';
+  for (let i = 0; i < ringText.length; i++) {
+    const a = Math.PI * 0.12 + (i / (ringText.length - 1)) * Math.PI * 0.76;
+    g.save(); g.translate(cx + Math.cos(a) * (R0 - 19), cy + Math.sin(a) * (R0 - 19)); g.rotate(a - Math.PI / 2); g.fillText(ringText[i], 0, 0); g.restore();
+  }
+  // 内圈：齿轮 + 火焰/书本图形
+  g.fillStyle = '#7c1f1a';
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * Math.PI * 2;
+    g.save(); g.translate(cx + Math.cos(a) * 45, cy + Math.sin(a) * 45); g.rotate(a); g.fillRect(-7, -7, 14, 14); g.restore();
+  }
+  g.beginPath(); g.arc(cx, cy, 37, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#f3e9d6'; g.beginPath(); g.arc(cx, cy, 28, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#7c1f1a';
+  g.beginPath(); g.moveTo(cx, cy - 18); g.quadraticCurveTo(cx + 15, cy - 4, cx, cy + 14); g.quadraticCurveTo(cx - 15, cy - 4, cx, cy - 18); g.fill();
+  g.fillRect(cx - 16, cy + 11, 32, 5);
+  // 竖排红色书法字
+  const text = '天津剑儒自动化培训学校';
+  const r = rng(77);
+  const font = '"STKaiti", "KaiTi", "楷体", "SimSun", serif';
+  let y = 296;
+  for (let i = 0; i < text.length; i++) {
+    const size = 82 + Math.floor(r() * 10);
+    g.save();
+    g.translate(128 + (r() - 0.5) * 9, y + 46);
+    g.rotate((r() - 0.5) * 0.12);
+    g.font = '700 ' + size + 'px ' + font;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#c2231b';
+    g.fillText(text[i], 0, 0);
+    g.restore();
+    y += 77;
+  }
+});
+
+// 小臂侧面：红色 ABB + IRB 1200 字样（沿小臂方向竖排）
+const forearmDecalTex = makeCanvasTex(256, 1280, (g, w, h) => {
+  g.clearRect(0, 0, w, h);
+  g.save();
+  g.translate(w / 2, h / 2);
+  g.rotate(Math.PI / 2);
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillStyle = '#e2231a';
-  g.font = '900 150px "Arial Black", Arial, sans-serif';
-  g.fillText('ABB', 256, 98);
-  g.fillStyle = '#5b6068';
-  g.font = '700 46px Arial, sans-serif';
-  g.fillText('IRB 1200', 256, 204);
+  g.font = '900 200px "Arial Black", Arial, sans-serif';
+  g.fillText('ABB', 0, -38);
+  g.fillStyle = '#4c525a';
+  g.font = '700 54px Arial, sans-serif';
+  g.fillText('IRB 1200', 0, 86);
+  g.restore();
 });
-abbDecalTex.anisotropy = 8;
+
+// MCGS 品牌字样
+const mcgsTex = makeCanvasTex(256, 64, (g, w, h) => {
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = '#565c64'; g.font = '700 46px Arial, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('MCGS', w / 2, h / 2 + 2);
+});
+
+// 底座接线盒标签 R1 MP
+const r1Tex = makeCanvasTex(256, 128, (g, w, h) => {
+  g.fillStyle = '#f2f3f4'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = '#8a9098'; g.lineWidth = 4; g.strokeRect(4, 4, w - 8, h - 8);
+  g.fillStyle = '#22262b'; g.font = '700 46px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('R1 MP', w / 2, 48);
+  g.font = '600 20px Arial, sans-serif'; g.fillStyle = '#555b63';
+  g.fillText('SMB / POWER', w / 2, 96);
+});
+
+// 黄色三角警示贴
+const warningTex = makeCanvasTex(128, 128, (g, w, h) => {
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = '#f2c21f'; g.strokeStyle = '#1c1c1c'; g.lineWidth = 6; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(64, 12); g.lineTo(116, 108); g.lineTo(12, 108); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#1c1c1c'; g.font = '900 62px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('!', 64, 76);
+});
+
+// 示教器屏幕画面（静态程序界面）
+const pendCanvas = document.createElement('canvas');
+pendCanvas.width = 480; pendCanvas.height = 300;
+const pendTex = new CanvasTexture(pendCanvas);
+pendTex.colorSpace = SRGBColorSpace;
+pendTex.anisotropy = 8;
+function drawPendant() {
+  const g = pendCanvas.getContext('2d'); const w = 480, h = 300;
+  g.fillStyle = '#eef1f4'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#1b5fae'; g.fillRect(0, 0, w, 26);
+  g.fillStyle = '#ffffff'; g.font = '600 14px "Microsoft YaHei", Arial, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
+  g.fillText('Home  ›  MainModule', 8, 13);
+  g.textAlign = 'right'; g.fillText('自动 · 运行中 24%', w - 8, 13);
+  const lines = [
+    ['102', 'WaitTime 1;', '#333'],
+    ['103', 'set PN_DO_QDZ;  !反馈取走', '#333'],
+    ['104', '料台上', '#333'],
+    ['105', 'MoveL P32, v300, z250, fine', '#333'],
+    ['106', 'MoveL P33, v50, fine', '#333'],
+    ['108', '料台', '#333'],
+    ['109', 'MoveL P33, v50, fine', '#333'],
+    ['110', 'Reset PN_DO_JZ;  !打开夹爪', '#333'],
+    ['112', '料台上', '#333'],
+    ['113', 'MoveL P32, v50, z5, to', '#333'],
+    ['115', 'Reset PN_DO_KX;  !打开夹爪', '#333'],
+    ['116', '料环上', '#333'],
+    ['119', 'MoveL P41, v50, fine', '#333'],
+    ['120', 'set PN_DO_JZ;  !闭合夹爪', '#333'],
+  ];
+  g.font = '14px Consolas, "Courier New", monospace';
+  for (let i = 0; i < lines.length; i++) {
+    const y = 44 + i * 18.2;
+    g.textAlign = 'left'; g.fillStyle = '#7a8794';
+    g.fillText(lines[i][0], 8, y);
+    g.fillStyle = i === 4 ? '#1b5fae' : '#2b323a';
+    g.fillText(lines[i][1], 44, y);
+  }
+  g.fillStyle = '#c9d3dd'; g.fillRect(0, h - 16, w, 16);
+  g.fillStyle = '#1b5fae'; g.font = '600 11px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.fillText('电机: 开    模式: 自动    已解锁', 8, h - 8);
+  pendTex.needsUpdate = true;
+}
 
 // 波纹管纹理（机器人背后黑色线缆管）
 const conduitTex = makeCanvasTex(32, 8, (g, w, h) => {
@@ -414,24 +539,38 @@ const MAT = {
   whiteMatte: new MeshStandardMaterial({ color: 0xe8e8e4, roughness: 0.62, metalness: 0.02 }),
   alu: new MeshStandardMaterial({ color: 0xd2d6db, roughness: 0.3, metalness: 0.72, envMapIntensity: 1.45 }),
   aluBright: new MeshStandardMaterial({ color: 0xe4e7eb, roughness: 0.24, metalness: 0.8, envMapIntensity: 1.6 }),
+  aluBrushed: new MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.7, map: brushedTex(1.4, 1.4, 'd4d9de'), envMapIntensity: 1.3 }),
   steel: new MeshStandardMaterial({ color: 0xc6ccd3, roughness: 0.26, metalness: 0.82, envMapIntensity: 1.6 }),
-  stainless: new MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.6, map: brushedTex(2.4, 1.4, 'd9dde2'), envMapIntensity: 1.45 }),
+  stainless: new MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.62, map: brushedTex(2.4, 1.4, 'd6dade'), envMapIntensity: 1.45 }),
   stainlessFine: new MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.68, map: brushedTex(1.2, 1.2, 'e0e4e8'), envMapIntensity: 1.55 }),
   trayBase: new MeshStandardMaterial({ color: 0x2e353d, roughness: 0.44, metalness: 0.55, envMapIntensity: 1.1 }),
+  cabinet: new MeshStandardMaterial({ color: 0xd3d4d3, roughness: 0.48, metalness: 0.22, envMapIntensity: 0.85 }),
+  cabinetDoor: new MeshStandardMaterial({ color: 0xdbdcda, roughness: 0.44, metalness: 0.24, envMapIntensity: 0.9 }),
+  cabinetSeam: new MeshStandardMaterial({ color: 0x7e8389, roughness: 0.6, metalness: 0.2 }),
+  cabinetLed: new MeshBasicMaterial({ color: 0x33d67f }),
+  acrylic: new MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.06, metalness: 0, transparent: true, opacity: 0.2, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.8, side: DoubleSide, depthWrite: false }),
+  acrylicEdge: new MeshPhysicalMaterial({ color: 0xe8f4ff, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.5, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 2.0, depthWrite: false }),
   dark: new MeshStandardMaterial({ color: 0x24272c, roughness: 0.52, metalness: 0.35 }),
   black: new MeshStandardMaterial({ color: 0x131518, roughness: 0.68, metalness: 0.1 }),
   rubber: new MeshStandardMaterial({ color: 0x0d0e10, roughness: 0.92, metalness: 0.0 }),
   conduit: new MeshStandardMaterial({ color: 0xffffff, map: conduitTex, roughness: 0.58, metalness: 0.15 }),
   greenCable: new MeshStandardMaterial({ color: 0x2aa851, roughness: 0.5, metalness: 0.05 }),
+  redCable: new MeshStandardMaterial({ color: 0xc9312b, roughness: 0.55, metalness: 0.05 }),
   blueFitting: new MeshStandardMaterial({ color: 0x2f6fd0, roughness: 0.4, metalness: 0.3 }),
   yellowLine: new MeshStandardMaterial({ color: 0xe3b224, roughness: 0.78, metalness: 0.0 }),
   amber: new MeshStandardMaterial({ color: 0xf2a412, roughness: 0.3, metalness: 0.45, envMapIntensity: 1.1 }),
-  beltSide: new MeshStandardMaterial({ color: 0x0f5f38, roughness: 0.7, metalness: 0.0 }),
-  beltTop: new MeshStandardMaterial({ color: 0xffffff, map: beltTex, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.55 }),
+  beltSide: new MeshStandardMaterial({ color: 0x0a3d25, roughness: 0.7, metalness: 0.0 }),
+  beltTop: new MeshStandardMaterial({ color: 0xffffff, map: beltTex, roughness: 0.68, metalness: 0.0, envMapIntensity: 0.5 }),
   consoleBody: new MeshStandardMaterial({ color: 0xd9dde1, roughness: 0.45, metalness: 0.25 }),
+  pendBody: new MeshStandardMaterial({ color: 0xd9dadc, roughness: 0.42, metalness: 0.18 }),
   floor: new MeshStandardMaterial({ color: 0xffffff, map: floorTex, roughness: 0.93, metalness: 0.0, envMapIntensity: 0.22 }),
-  decal: new MeshBasicMaterial({ map: abbDecalTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+  schoolDecal: new MeshBasicMaterial({ map: schoolDecalTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+  forearmDecal: new MeshBasicMaterial({ map: forearmDecalTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+  mcgsLabel: new MeshBasicMaterial({ map: mcgsTex, transparent: true, depthWrite: false }),
+  r1Label: new MeshBasicMaterial({ map: r1Tex }),
+  warningLabel: new MeshBasicMaterial({ map: warningTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
   hmiScreen: new MeshBasicMaterial({ map: hmiTex, toneMapped: false }),
+  pendScreen: new MeshBasicMaterial({ map: pendTex, toneMapped: false }),
   greenBtn: new MeshStandardMaterial({ color: 0x1fae4f, emissive: 0x0c5c26, emissiveIntensity: 0.9, roughness: 0.35, metalness: 0.1 }),
   redBtn: new MeshStandardMaterial({ color: 0xd2342c, emissive: 0x5e0f0b, emissiveIntensity: 0.8, roughness: 0.38, metalness: 0.1 }),
   estopRed: new MeshStandardMaterial({ color: 0xe02b2b, roughness: 0.35, metalness: 0.1 }),
@@ -439,6 +578,7 @@ const MAT = {
   sensorBody: new MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.5, metalness: 0.3 }),
   reflector: new MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.25, metalness: 0.1, emissive: 0x333333, emissiveIntensity: 0.4 }),
   ringLight: new MeshStandardMaterial({ color: 0xf0f3f6, emissive: 0xbfd4e8, emissiveIntensity: 0.35, roughness: 0.4 }),
+  ringLed: new MeshBasicMaterial({ color: 0xeaf4ff }),
 };
 
 /* =====================================================================
@@ -447,7 +587,7 @@ const MAT = {
 const extGeoCache = new Map();
 function extrusionShape(s = 0.02) {
   // 40×40 铝型材断面：四边各一个 T 型槽
-  const a = s, m = 0.0045, c = 0.0085, d1 = 0.0035, d2 = 0.008;
+  const a = s, m = 0.0056, c = 0.0105, d1 = 0.004, d2 = 0.0095;
   const sh = new Shape();
   sh.moveTo(-a, -a);
   sh.lineTo(a, -a);
@@ -521,6 +661,29 @@ function tube(parent, points, radius, mat, seg = 32, radial = 10) {
   return m;
 }
 
+// 螺钉实例集合：银色螺钉头 + 黑色内六角槽（所有静态螺钉最终合成 2 个 InstancedMesh）
+const screwMats = [];
+const _screwUp = new Vector3(0, 1, 0);
+function addScrew(parent, x, y, z, nx = 0, ny = 1, nz = 0, scale = 1) {
+  parent.updateWorldMatrix(true, false);
+  const n = new Vector3(nx, ny, nz).normalize();
+  const q = new Quaternion().setFromUnitVectors(_screwUp, n);
+  const m = new Matrix4().compose(new Vector3(x, y, z), q, new Vector3(scale, scale, scale));
+  m.premultiply(parent.matrixWorld);
+  screwMats.push(m);
+}
+function buildScrews() {
+  const n = screwMats.length; if (!n) return;
+  const headGeo = new CylinderGeometry(0.0075, 0.0075, 0.004, 14); headGeo.translate(0, 0.002, 0);
+  const sockGeo = new CylinderGeometry(0.0032, 0.0032, 0.0048, 6); sockGeo.translate(0, 0.0022, 0);
+  const heads = new InstancedMesh(headGeo, MAT.steel, n);
+  const socks = new InstancedMesh(sockGeo, MAT.black, n);
+  for (let i = 0; i < n; i++) { heads.setMatrixAt(i, screwMats[i]); socks.setMatrixAt(i, screwMats[i]); }
+  heads.castShadow = false; heads.receiveShadow = true; socks.castShadow = false; socks.receiveShadow = false;
+  heads.name = 'screwHeads'; socks.name = 'screwSockets';
+  world.add(heads, socks);
+}
+
 /* =====================================================================
    5. 搭建场景
    ===================================================================== */
@@ -548,36 +711,43 @@ scene.add(world);
   mk(wLine, z1 - z0, x1, 0);
 }
 
-// ---------- 铝型材台架 ----------
+// ---------- 拉丝不锈钢台面 + 实心柜体 ----------
 {
   const g = new Group(); g.name = 'bench'; world.add(g);
   const TW = CONFIG.table.width, TD = CONFIG.table.depth, TY = TABLE_Y;
-  // 台面：拉丝不锈钢板（0.72 → 0.76）
-  box(g, TW - 0.02, 0.04, TD - 0.02, MAT.stainless, 0, TY - 0.02, 0);
-  // 上层横梁（40×40 型材，0.68 → 0.72）
-  const rx = TW / 2 - 0.02, rz = TD / 2 - 0.02;
-  addExtrusion(g, TW - 0.04, 0, 0.70, rz, 'x');
-  addExtrusion(g, TW - 0.04, 0, 0.70, -rz, 'x');
-  addExtrusion(g, TD - 0.04, rx, 0.70, 0, 'z');
-  addExtrusion(g, TD - 0.04, -rx, 0.70, 0, 'z');
-  // 下层横梁（0.18 → 0.22）
-  addExtrusion(g, TW - 0.04, 0, 0.20, rz, 'x');
-  addExtrusion(g, TW - 0.04, 0, 0.20, -rz, 'x');
-  addExtrusion(g, TD - 0.04, rx, 0.20, 0, 'z');
-  addExtrusion(g, TD - 0.04, -rx, 0.20, 0, 'z');
-  // 四条立柱（0.018 → 0.682）+ 地脚
-  const legPos = [[-rx, -rz], [rx, -rz], [-rx, rz], [rx, rz]];
-  for (const [lx, lz] of legPos) {
-    addExtrusion(g, 0.664, lx, 0.35, lz, 'y');
-    cyl(g, 0.026, 0.03, 0.018, MAT.rubber, lx, 0.009, lz, { seg: 20 });
+  // 整块拉丝不锈钢台面（厚 0.045，上表面 = TY）
+  box(g, TW, 0.045, TD, MAT.stainless, 0, TY - 0.0225, 0);
+  // 台面下沿薄铝包边
+  box(g, TW - 0.006, 0.012, TD - 0.006, MAT.alu, 0, TY - 0.051, 0);
+  // 实心柜体（浅灰喷塑钣金）
+  const cabW = TW - 0.12, cabD = TD - 0.10, cabTop = TY - 0.057, cabBot = 0.045;
+  const cabH = cabTop - cabBot;
+  box(g, cabW, cabH, cabD, MAT.cabinet, 0, cabBot + cabH / 2, 0);
+  // 底部内缩踢脚
+  box(g, cabW - 0.10, 0.045, cabD - 0.10, MAT.dark, 0, 0.0225, 0);
+  // 右侧底部绿色 LED 灯带
+  const led = box(g, 0.004, 0.008, 0.70, MAT.cabinetLed, cabW / 2 + 0.002, cabBot + 0.018, 0.04);
+  led.castShadow = false; led.receiveShadow = false; led.userData.noAO = true;
+  // 前面两扇柜门（门缝压痕 + 锁 + 合页）
+  const doorZ = cabD / 2 + 0.007;
+  for (const sx of [-1, 1]) {
+    const dx = sx * (cabW / 4 + 0.003);
+    box(g, cabW / 2 - 0.014, cabH - 0.08, 0.012, MAT.cabinetDoor, dx, cabBot + cabH / 2, doorZ);
+    box(g, cabW / 2 - 0.075, 0.005, 0.004, MAT.cabinetSeam, dx, cabBot + 0.10, doorZ + 0.0065);
+    box(g, cabW / 2 - 0.075, 0.005, 0.004, MAT.cabinetSeam, dx, cabTop - 0.06, doorZ + 0.0065);
+    const lx = sx * 0.078;
+    box(g, 0.018, 0.09, 0.016, MAT.dark, lx, cabBot + cabH * 0.55, doorZ + 0.014);
+    cyl(g, 0.008, 0.008, 0.016, MAT.steel, lx, cabBot + cabH * 0.55 + 0.032, doorZ + 0.026, { axis: 'z', seg: 14 });
+    for (const hy of [0.16, 0.52, 0.86]) box(g, 0.010, 0.055, 0.012, MAT.dark, sx * (cabW / 2 - 0.006), cabBot + hy * cabH, doorZ + 0.006);
   }
-  // 下层置物板
-  const shelf = box(g, TW - 0.10, 0.018, TD - 0.10, MAT.whiteMatte, 0, 0.229, 0);
-  shelf.castShadow = false;
-  // 台面四角沉头螺栓
-  for (const [bx, bz] of [[-rx + 0.06, -rz + 0.06], [rx - 0.06, -rz + 0.06], [-rx + 0.06, rz - 0.06], [rx - 0.06, rz - 0.06]]) {
-    cyl(g, 0.012, 0.012, 0.004, MAT.steel, bx, TY + 0.002, bz, { seg: 16 });
-  }
+  box(g, 0.005, cabH - 0.08, 0.004, MAT.cabinetSeam, 0, cabBot + cabH / 2, doorZ + 0.007);
+  // 右侧面检修门 + 门锁
+  const sideX = cabW / 2 + 0.007;
+  box(g, 0.012, cabH - 0.12, cabD - 0.16, MAT.cabinetDoor, sideX, cabBot + cabH / 2, 0);
+  box(g, 0.016, 0.085, 0.02, MAT.dark, sideX + 0.008, cabBot + cabH * 0.5, -cabD * 0.26);
+  // 台面周边沉头螺钉
+  for (const sx of [-0.96, -0.48, 0, 0.48, 0.96]) for (const sz of [-0.51, 0.51]) addScrew(g, sx, TY, sz, 0, 1, 0, 1.15);
+  for (const sz of [-0.25, 0.25]) for (const sx of [-1.01, 1.01]) addScrew(g, sx, TY, sz, 0, 1, 0, 1.15);
 }
 
 // ---------- 机器人安装垫块 ----------
@@ -589,7 +759,7 @@ scene.add(world);
   }
 }
 
-// ---------- 左侧绿色传送带 ----------
+// ---------- 左侧深绿传送带 + 透明料管 + 视觉相机 ----------
 let sensorLedMat = null;
 {
   const g = new Group(); g.name = 'conveyor'; world.add(g);
@@ -601,14 +771,17 @@ let sensorLedMat = null;
   // 侧梁（40×40 型材，顶 0.875）
   addExtrusion(g, half * 2, cx - 0.15, 0.855, 0, 'z');
   addExtrusion(g, half * 2, cx + 0.15, 0.855, 0, 'z');
-  // 侧梁顶部挡边
+  // 侧梁顶部挡边 + 沉头螺钉
   box(g, 0.018, 0.012, half * 2, MAT.aluBright, cx - 0.15, 0.881, 0);
   box(g, 0.018, 0.012, half * 2, MAT.aluBright, cx + 0.15, 0.881, 0);
-  // 两端滚筒
+  for (const sz of [-0.35, -0.12, 0.12, 0.35]) for (const sx of [-0.15, 0.15]) addScrew(g, cx + sx, 0.887, sz, 0, 1, 0, 0.75);
+  // 两端滚筒（带轴头）
   for (const ez of [-half + 0.035, half - 0.035]) {
-    cyl(g, 0.025, 0.025, 0.29, MAT.steel, cx, 0.853, ez, { axis: 'x', seg: 24 });
+    cyl(g, 0.025, 0.025, 0.30, MAT.steel, cx, 0.853, ez, { axis: 'x', seg: 24 });
+    cyl(g, 0.008, 0.008, 0.022, MAT.dark, cx - 0.161, 0.853, ez, { axis: 'x', seg: 12 });
+    cyl(g, 0.008, 0.008, 0.022, MAT.dark, cx + 0.161, 0.853, ez, { axis: 'x', seg: 12 });
   }
-  // 皮带（顶面 0.878）
+  // 皮带（顶面 0.878，深绿菱形纹）
   const beltGeo = new BoxGeometry(CV.width, 0.008, 0.94);
   const beltMats = [MAT.beltSide, MAT.beltSide, MAT.beltTop, MAT.beltSide, MAT.beltSide, MAT.beltSide];
   const belt = new Mesh(beltGeo, beltMats);
@@ -629,31 +802,66 @@ let sensorLedMat = null;
   // 传感器小支架
   box(sg, 0.03, 0.012, 0.06, MAT.aluBright, cx + 0.15, 0.889, CV.pickZ);
 
-  // 后上方：视觉相机立柱（铝型材 + 相机 + 环形光源 + 绿色线缆）
+  // 后上方：视觉相机立柱（铝型材 + 相机 + 镜头 + 环形光源 + 线缆）
   const postX = -0.66, postZ = -0.44;
   addExtrusion(g, 0.84, postX, TABLE_Y + 0.42, postZ, 'y', 0.04);
-  box(g, 0.05, 0.008, 0.05, MAT.aluBright, postX, TABLE_Y + 0.004, postZ);
+  box(g, 0.07, 0.01, 0.07, MAT.aluBrushed, postX, TABLE_Y + 0.005, postZ);
+  for (const sp of [[-0.025, -0.025], [0.025, -0.025], [-0.025, 0.025], [0.025, 0.025]]) addScrew(g, postX + sp[0], TABLE_Y + 0.01, postZ + sp[1], 0, 1, 0, 0.7);
   addExtrusion(g, 0.24, postX + 0.12, 1.56, postZ, 'x', 0.04);
+  box(g, 0.012, 0.046, 0.046, MAT.dark, postX + 0.244, 1.56, postZ);
   // 相机（垂直向下）
   const camX = CV.x, camY = 1.50;
-  cyl(g, 0.034, 0.034, 0.09, MAT.dark, camX, camY, postZ, { seg: 28 });
-  cyl(g, 0.022, 0.024, 0.028, MAT.black, camX, camY - 0.058, postZ, { seg: 24 });
-  cyl(g, 0.016, 0.016, 0.006, MAT.aluBright, camX, camY - 0.075, postZ, { seg: 24 });
-  const ring = new Mesh(new TorusGeometry(0.042, 0.0055, 10, 36), MAT.ringLight);
-  ring.rotation.x = Math.PI / 2; ring.position.set(camX, camY - 0.072, postZ); ring.castShadow = true;
-  g.add(ring);
-  // 相机与横梁的连接件
-  box(g, 0.05, 0.03, 0.05, MAT.aluBright, camX, camY + 0.048, postZ);
+  box(g, 0.058, 0.036, 0.058, MAT.aluBrushed, camX, camY + 0.052, postZ);
+  addScrew(g, camX + 0.032, camY + 0.052, postZ, 1, 0, 0, 0.8);
+  addScrew(g, camX - 0.032, camY + 0.052, postZ, -1, 0, 0, 0.8);
+  cyl(g, 0.034, 0.034, 0.088, MAT.dark, camX, camY, postZ, { seg: 28 });
+  cyl(g, 0.037, 0.037, 0.008, MAT.steel, camX, camY + 0.026, postZ, { seg: 28 });
+  // 镜头筒（多层）
+  cyl(g, 0.027, 0.030, 0.020, MAT.dark, camX, camY - 0.052, postZ, { seg: 28 });
+  cyl(g, 0.019, 0.020, 0.022, MAT.black, camX, camY - 0.072, postZ, { seg: 28 });
+  cyl(g, 0.013, 0.013, 0.005, MAT.aluBright, camX, camY - 0.085, postZ, { seg: 24 });
+  // 环形光源 + 8 颗 LED
+  const ring = new Mesh(new TorusGeometry(0.047, 0.006, 10, 40), MAT.ringLight);
+  ring.rotation.x = Math.PI / 2; ring.position.set(camX, camY - 0.080, postZ); ring.castShadow = true; g.add(ring);
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * Math.PI * 2;
+    const rl = new Mesh(new SphereGeometry(0.0042, 10, 8), MAT.ringLed);
+    rl.position.set(camX + Math.cos(a) * 0.047, camY - 0.0875, postZ + Math.sin(a) * 0.047);
+    g.add(rl);
+  }
+  // 相机连接支架（横臂到相机）
+  box(g, 0.032, 0.03, 0.085, MAT.alu, camX, 1.557, postZ - 0.008);
   // 绿色线缆：从相机顶部绕到立柱
   tube(g, [
-    [camX, camY + 0.055, postZ], [camX - 0.03, camY + 0.115, postZ - 0.005],
-    [postX + 0.13, 1.63, postZ], [postX + 0.045, 1.56, postZ], [postX, 1.50, postZ + 0.01],
-  ], 0.0055, MAT.greenCable, 30, 8);
-  // 立柱上一个小接线盒
+    [camX, camY + 0.068, postZ], [camX - 0.035, camY + 0.12, postZ - 0.005],
+    [postX + 0.135, 1.635, postZ], [postX + 0.05, 1.56, postZ + 0.005], [postX, 1.50, postZ + 0.02],
+  ], 0.006, MAT.greenCable, 32, 8);
+  // 黑色电源线
+  tube(g, [
+    [camX + 0.02, camY + 0.064, postZ + 0.012], [postX + 0.16, 1.61, postZ + 0.02], [postX + 0.03, 1.52, postZ + 0.03], [postX, 1.42, postZ + 0.035],
+  ], 0.0035, MAT.rubber, 24, 6);
+  // 立柱上小接线盒
   box(g, 0.045, 0.07, 0.028, MAT.dark, postX + 0.01, 1.40, postZ + 0.03);
+
+  // 传送带末端透明亚克力料管（立在台面上）
+  const tg = new Group(); tg.name = 'acrylicTube'; tg.position.set(cx + 0.205, TABLE_Y, 0.475); g.add(tg);
+  const tW = 0.075, tH = 0.215, tT = 0.005;
+  const addWall = (w, h, d, x, y, z, mat) => {
+    const m = box(tg, w, h, d, mat, x, y, z); m.castShadow = false; m.receiveShadow = false; m.userData.noAO = true; return m;
+  };
+  addWall(tW, tH, tT, 0, tH / 2, tW / 2 - tT / 2, MAT.acrylic);
+  addWall(tW, tH, tT, 0, tH / 2, -tW / 2 + tT / 2, MAT.acrylic);
+  addWall(tT, tH, tW, tW / 2 - tT / 2, tH / 2, 0, MAT.acrylic);
+  addWall(tT, tH, tW, -tW / 2 + tT / 2, tH / 2, 0, MAT.acrylic);
+  addWall(tW, 0.008, tW, 0, 0.004, 0, MAT.acrylic);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    addWall(0.006, tH, 0.006, sx * (tW / 2 - 0.003), tH / 2, sz * (tW / 2 - 0.003), MAT.acrylicEdge);
+  }
+  for (const sz of [-1, 1]) addWall(tW, 0.006, 0.006, 0, tH - 0.003, sz * (tW / 2 - 0.003), MAT.acrylicEdge);
+  for (const sx of [-1, 1]) addWall(0.006, 0.006, tW, sx * (tW / 2 - 0.003), tH - 0.003, 0, MAT.acrylicEdge);
 }
 
-// ---------- 机器人本体（白色 ABB 六轴） ----------
+// ---------- 机器人本体（白色 ABB 六轴 + 校徽/校名贴图 + 粗波纹管线缆 + 底座接线盒） ----------
 const RJ = {}; // 关节对象
 const robot = new Group();
 robot.name = 'robot';
@@ -668,12 +876,36 @@ world.add(robot);
   cyl(robot, 0.125, 0.135, 0.12, MAT.white, 0, 0.074, 0, { seg: 48 });
   cyl(robot, 0.139, 0.142, 0.02, MAT.dark, 0, 0.022, 0, { seg: 48 });
 
+  // 底座接线盒（右侧，带 R1 MP 标签 + 电缆接头 + 下行电缆）
+  {
+    const bx = 0.166, by = 0.085, bz = -0.055;
+    box(robot, 0.075, 0.10, 0.16, MAT.consoleBody, bx, by, bz);
+    box(robot, 0.079, 0.012, 0.164, MAT.alu, bx, by + 0.044, bz);
+    const lbl = new Mesh(new PlaneGeometry(0.056, 0.028), MAT.r1Label);
+    lbl.position.set(bx + 0.0382, by - 0.006, bz); lbl.rotation.y = Math.PI / 2; lbl.userData.noAO = true;
+    robot.add(lbl);
+    // 两个金属电缆接头（朝 +Z）
+    cyl(robot, 0.014, 0.014, 0.022, MAT.steel, bx - 0.018, by + 0.02, bz + 0.088, { axis: 'z', seg: 16 });
+    cyl(robot, 0.011, 0.011, 0.02, MAT.steel, bx + 0.018, by + 0.02, bz + 0.088, { axis: 'z', seg: 16 });
+    // 黑色电缆从接头垂到台面
+    tube(robot, [[bx - 0.018, by + 0.02, bz + 0.10], [bx - 0.02, 0.045, bz + 0.112], [bx - 0.035, 0.005, bz + 0.10]], 0.009, MAT.rubber, 20, 10);
+    // 盒顶出线护套（接波纹管）
+    cyl(robot, 0.017, 0.019, 0.024, MAT.dark, bx - 0.01, by + 0.062, bz - 0.045, { seg: 16 });
+  }
+
   // joint1（绕 Y 轴回转）
   const j1 = new Group(); j1.name = 'joint1'; robot.add(j1);
   cyl(j1, 0.122, 0.122, 0.012, MAT.black, 0, 0.138, 0, { seg: 48 });
   cyl(j1, 0.12, 0.12, 0.05, MAT.white, 0, 0.168, 0, { seg: 48 });
   rbox(j1, 0.24, 0.25, 0.21, 0.055, MAT.white, 0, 0.26, -0.005);
   box(j1, 0.09, 0.05, 0.03, MAT.dark, 0, 0.21, -0.118);
+  // 黄色三角警示贴
+  const warn = new Mesh(new PlaneGeometry(0.034, 0.034), MAT.warningLabel);
+  warn.position.set(0.0, 0.212, 0.1010); warn.userData.noAO = true; j1.add(warn);
+  // 底座 → 肩部的粗黑波纹管
+  tube(j1, [
+    [0.15, 0.135, -0.095], [0.155, 0.19, -0.175], [0.10, 0.285, -0.228], [0.03, 0.335, -0.20], [0.0, 0.345, -0.158],
+  ], 0.025, MAT.conduit, 44, 14);
 
   // joint2（绕 X 轴俯仰，肩部）
   const j2 = new Group(); j2.name = 'joint2'; j2.position.set(0, R.shoulderY, 0); j1.add(j2);
@@ -684,16 +916,21 @@ world.add(robot);
   cyl(j2, 0.027, 0.027, 0.02, MAT.steel, -0.128, 0, 0, { axis: 'x', seg: 24 });
   // 大臂
   rbox(j2, 0.135, 0.50, 0.15, 0.032, MAT.white, 0, 0.225, 0);
-  // ABB / IRB 1200 丝印
-  const decal = new Mesh(new PlaneGeometry(0.085, 0.0425), MAT.decal);
-  decal.position.set(0, 0.27, 0.0756);
-  decal.userData.noAO = true;
-  j2.add(decal);
-  // 背面黑色波纹线缆管
+  // 大臂两侧贴图：上方圆形校徽 + 下方竖排红色书法体“天津剑儒自动化培训学校”（贴合肩/肘之间平面）
+  for (const side of [1, -1]) {
+    const d = new Mesh(new PlaneGeometry(0.056, 0.28), MAT.schoolDecal);
+    d.position.set(side * 0.0683, 0.238, 0);
+    d.rotation.y = side * Math.PI / 2;
+    d.userData.noAO = true;
+    j2.add(d);
+  }
+  // 大臂背面粗黑波纹管线缆
   tube(j2, [
-    [0, -0.06, -0.118], [0, 0.04, -0.142], [0, 0.22, -0.122], [0, 0.39, -0.10], [0, 0.46, -0.086],
-  ], 0.018, MAT.conduit, 40, 12);
-  box(j2, 0.05, 0.04, 0.03, MAT.dark, 0, 0.44, -0.085);
+    [0.0, -0.075, -0.128], [0.0, 0.03, -0.158], [0.0, 0.22, -0.136], [0.0, 0.40, -0.108], [0.0, 0.475, -0.085],
+  ], 0.027, MAT.conduit, 48, 16);
+  // 大臂线缆卡箍（套在波纹管上，黑色橡皮套 + 小支架）
+  cyl(j2, 0.036, 0.036, 0.042, MAT.black, 0, 0.205, -0.136, { seg: 22 });
+  box(j2, 0.03, 0.03, 0.055, MAT.dark, 0, 0.205, -0.088);
 
   // joint3（绕 X 轴俯仰，肘部）
   const j3 = new Group(); j3.name = 'joint3'; j3.position.set(0, R.L1, 0); j2.add(j3);
@@ -704,6 +941,20 @@ world.add(robot);
   cyl(j3, 0.02, 0.02, 0.018, MAT.steel, -0.11, 0, 0, { axis: 'x', seg: 20 });
   // 小臂
   rbox(j3, 0.115, 0.42, 0.125, 0.03, MAT.white, 0, 0.175, 0);
+  // 小臂两侧贴图：红色 ABB + IRB 1200（-X 侧把贴图平面绕法线转 180°，保证文字正向可读）
+  for (const side of [1, -1]) {
+    const d = new Mesh(new PlaneGeometry(0.060, 0.30), MAT.forearmDecal);
+    d.position.set(side * 0.0583, 0.18, 0);
+    d.rotation.set(0, side * Math.PI / 2, side < 0 ? Math.PI : 0);
+    d.userData.noAO = true;
+    j3.add(d);
+  }
+  // 小臂背面波纹管 + 束带
+  tube(j3, [
+    [0.0, -0.085, -0.092], [0.0, 0.02, -0.098], [0.0, 0.18, -0.086], [0.0, 0.31, -0.078], [0.0, 0.37, -0.066],
+  ], 0.021, MAT.conduit, 40, 14);
+  cyl(j3, 0.030, 0.030, 0.036, MAT.black, 0, 0.205, -0.087, { seg: 22 });
+  box(j3, 0.026, 0.026, 0.042, MAT.dark, 0, 0.205, -0.043);
 
   // joint4（绕 Y 轴，腕部回转）
   const j4 = new Group(); j4.name = 'joint4'; j4.position.set(0, R.L2, 0); j3.add(j4);
@@ -773,73 +1024,73 @@ function getTcpWorld(target = _tcpWorld) {
   return target.set(0, TCP_LOCAL_Y, 0).applyMatrix4(RJ.j6.matrixWorld);
 }
 
-// ---------- 右侧：料盘平台 + 8 工位料盘 ----------
+// ---------- 右侧：九宫格料盘（3×3 工位） ----------
 {
   const g = new Group(); g.name = 'tray'; world.add(g);
   const tx = CONFIG.tray.centerX, tz = CONFIG.tray.centerZ;
   // 平台支腿（40×40 型材 0.08 高）
-  for (const sx of [-0.14, 0.14]) for (const sz of [-0.21, 0.21]) {
+  for (const sx of [-0.15, 0.15]) for (const sz of [-0.15, 0.15]) {
     addExtrusion(g, 0.08, tx + sx, TABLE_Y + 0.04, tz + sz, 'y', 0.04);
   }
-  // 平台板（顶 0.86）
-  box(g, 0.36, 0.02, 0.50, MAT.stainless, tx, 0.85, tz);
+  // 平台板（拉丝铝，顶 0.86）
+  box(g, 0.40, 0.02, 0.40, MAT.aluBrushed, tx, 0.85, tz);
+  for (const sx of [-0.18, 0.18]) for (const sz of [-0.18, 0.18]) addScrew(g, tx + sx, 0.86, tz + sz, 0, 1, 0, 1.0);
   // 料盘底板（0.86 → 0.872）
-  box(g, 0.288, 0.012, 0.436, MAT.trayBase, tx, 0.866, tz);
-  // 分隔筋（高 0.018，顶 0.890）
+  box(g, 0.312, 0.012, 0.312, MAT.trayBase, tx, 0.866, tz);
+  // 井字分隔筋（高 0.018，顶 0.890）
   const ribY = CONFIG.tray.floorY + 0.009;
-  box(g, 0.014, 0.018, 0.436, MAT.aluBright, tx - 0.137, ribY, tz);
-  box(g, 0.014, 0.018, 0.436, MAT.aluBright, tx + 0.137, ribY, tz);
-  box(g, 0.012, 0.018, 0.408, MAT.aluBright, tx, ribY, tz);
-  box(g, 0.288, 0.018, 0.014, MAT.aluBright, tx, ribY, tz - 0.211);
-  box(g, 0.288, 0.018, 0.014, MAT.aluBright, tx, ribY, tz + 0.211);
-  for (const dz of [-0.105, 0, 0.105]) {
-    box(g, 0.262, 0.018, 0.012, MAT.aluBright, tx, ribY, tz + dz);
-  }
+  const hw = 0.156, t = 0.012;
+  box(g, t, 0.018, 0.312, MAT.aluBright, tx - hw + t / 2, ribY, tz);
+  box(g, t, 0.018, 0.312, MAT.aluBright, tx + hw - t / 2, ribY, tz);
+  box(g, 0.312, 0.018, t, MAT.aluBright, tx, ribY, tz - hw + t / 2);
+  box(g, 0.312, 0.018, t, MAT.aluBright, tx, ribY, tz + hw - t / 2);
+  for (const dx of [-0.05, 0.05]) box(g, t, 0.018, 0.288, MAT.aluBright, tx + dx, ribY, tz);
+  for (const dz of [-0.05, 0.05]) box(g, 0.288, 0.018, t, MAT.aluBright, tx, ribY, tz + dz);
 }
 
-// ---------- 右后：工件台（倾斜展示板 + 六角/圆盘工件） ----------
+// ---------- 右后：斜面料台（圆形 / 方形 / 六边形金属工件） ----------
 {
   const g = new Group(); g.name = 'worktable'; world.add(g);
-  const wx = 0.86, wz = -0.28;
-  for (const sx of [-0.11, 0.11]) for (const sz of [-0.12, 0.12]) {
-    addExtrusion(g, 0.08, wx + sx, TABLE_Y + 0.04, wz + sz, 'y', 0.03);
+  const wx = 0.86, wz = -0.20;
+  for (const sx of [-0.13, 0.13]) for (const sz of [-0.15, 0.15]) {
+    addExtrusion(g, 0.08, wx + sx, TABLE_Y + 0.04, wz + sz, 'y', 0.04);
   }
-  box(g, 0.28, 0.02, 0.32, MAT.alu, wx, 0.85, wz);
-  // 倾斜铝板（带孔）
+  box(g, 0.32, 0.02, 0.36, MAT.aluBrushed, wx, 0.85, wz);
+  for (const sx of [-0.14, 0.14]) for (const sz of [-0.16, 0.16]) addScrew(g, wx + sx, 0.86, wz + sz, 0, 1, 0, 0.85);
+  // 倾斜料板（前低后高）
   const pg = new Group();
-  pg.position.set(wx, 0.878, wz);
-  pg.rotation.set(0.32, 0.10, 0);
+  pg.position.set(wx, 0.874, wz);
+  pg.rotation.x = 0.38;
   g.add(pg);
-  const pw = 0.245, pd = 0.265;
-  const sh = new Shape();
-  sh.moveTo(-pw / 2, -pd / 2); sh.lineTo(pw / 2, -pd / 2); sh.lineTo(pw / 2, pd / 2); sh.lineTo(-pw / 2, pd / 2); sh.closePath();
-  const hole = (x, y, r) => { const p = new Path(); p.absarc(x, y, r, 0, Math.PI * 2, true); return p; };
-  sh.holes.push(hole(-0.06, 0.055, 0.03), hole(0.06, 0.055, 0.03), hole(0.0, -0.05, 0.036));
-  const plateGeo = new ExtrudeGeometry(sh, { depth: 0.012, bevelEnabled: false, curveSegments: 24 });
-  plateGeo.rotateX(-Math.PI / 2);
-  plateGeo.translate(0, -0.006, 0);
-  const plate = new Mesh(plateGeo, MAT.aluBright);
-  plate.castShadow = true; plate.receiveShadow = true;
-  pg.add(plate);
-  // 板上的零件：两个六角铝件 + 一个圆盘
-  const hex1 = cyl(pg, 0.028, 0.028, 0.024, MAT.aluBright, -0.06, 0.018, 0.075, { seg: 6 });
-  hex1.rotation.y = 0.3;
-  const hex2 = cyl(pg, 0.028, 0.028, 0.024, MAT.aluBright, 0.06, 0.018, 0.075, { seg: 6 });
+  box(pg, 0.28, 0.012, 0.34, MAT.aluBrushed, 0, 0, 0);
+  // 前缘挡边
+  box(pg, 0.27, 0.022, 0.012, MAT.aluBright, 0, 0.014, 0.164);
+  for (const sx of [-0.125, 0.125]) for (const sz of [-0.155, 0.155]) addScrew(pg, sx, 0.006, sz, 0, 1, 0, 0.8);
+  // 板后支撑块
+  box(g, 0.24, 0.06, 0.03, MAT.alu, wx, 0.888, wz - 0.152);
+  // 圆形金属工件（法兰盘）
+  cyl(pg, 0.045, 0.045, 0.020, MAT.steel, -0.072, 0.016, -0.070, { seg: 40 });
+  cyl(pg, 0.016, 0.016, 0.004, MAT.dark, -0.072, 0.0275, -0.070, { seg: 24 });
+  // 方形金属工件
+  box(pg, 0.078, 0.024, 0.078, MAT.aluBright, 0.068, 0.018, -0.055, 0, 0.22, 0);
+  // 六边形金属工件 ×2
+  const hex1 = cyl(pg, 0.044, 0.044, 0.024, MAT.steel, 0.0, 0.018, 0.070, { seg: 6 });
+  hex1.rotation.y = 0.25;
+  const hex2 = cyl(pg, 0.030, 0.030, 0.020, MAT.steel, 0.095, 0.016, 0.085, { seg: 6 });
   hex2.rotation.y = -0.2;
-  cyl(pg, 0.034, 0.034, 0.02, MAT.steel, 0.0, 0.016, -0.085, { seg: 36 });
-  // 倾斜板后支撑
-  box(g, 0.22, 0.055, 0.03, MAT.alu, wx, 0.888, wz - 0.13);
+  box(pg, 0.052, 0.018, 0.052, MAT.aluBright, -0.085, 0.015, 0.088, 0, 0.5, 0);
 }
 
-// ---------- 右前：触摸屏操作台（台面上的倾斜控制盒） ----------
-const HMI = {};
+// ---------- 右前：斜面 MCGS 触摸屏操作台（屏幕 / 实体按钮均可点击） ----------
+const HMI = { interactive: [], btn: {}, hover: null, alarmPhase: 0 };
 {
   const g = new Group(); g.name = 'hmi';
-  g.position.set(0.82, TABLE_Y, 0.41);
+  g.position.set(0.82, TABLE_Y, 0.43);
   g.rotation.y = -0.50;
   world.add(g);
-  // 底板与立柱
-  box(g, 0.34, 0.012, 0.24, MAT.alu, 0, 0.006, -0.02);
+  // 底板（拉丝铝）+ 立柱
+  box(g, 0.34, 0.012, 0.24, MAT.aluBrushed, 0, 0.006, -0.02);
+  for (const sx of [-0.15, 0.15]) for (const sz of [-0.115, 0.075]) addScrew(g, sx, 0.012, sz - 0.02, 0, 1, 0, 0.9);
   addExtrusion(g, 0.25, -0.12, 0.135, -0.07, 'y', 0.03);
   addExtrusion(g, 0.25, 0.12, 0.135, -0.07, 'y', 0.03);
   box(g, 0.27, 0.024, 0.03, MAT.alu, 0, 0.24, -0.07);
@@ -851,40 +1102,175 @@ const HMI = {};
   g.add(panel);
   HMI.panel = panel;
 
-  // 外壳
+  // 外壳（浅灰钣金）+ 四角螺钉
   const body = new Mesh(new RoundedBoxGeometry(0.46, 0.30, 0.04, 4, 0.012), MAT.consoleBody);
   body.castShadow = true; body.receiveShadow = true;
   panel.add(body);
-  // 屏幕黑边框 + 屏幕
+  for (const sx of [-0.212, 0.212]) for (const sy of [-0.128, 0.128]) addScrew(panel, sx, sy, 0.0205, 0, 0, 1, 0.9);
+  // MCGS 丝印
+  const mcgs = new Mesh(new PlaneGeometry(0.062, 0.0155), MAT.mcgsLabel);
+  mcgs.position.set(-0.182, 0.130, 0.0208); mcgs.userData.noAO = true; panel.add(mcgs);
+
+  // 屏幕黑边框 + 屏幕（Canvas 贴图，可点击）
   box(panel, 0.30, 0.21, 0.008, MAT.black, -0.07, 0, 0.0225);
   const screen = new Mesh(new PlaneGeometry(0.278, 0.185), MAT.hmiScreen);
   screen.position.set(-0.07, 0, 0.0272);
   screen.userData.noAO = true;
+  screen.userData.action = 'screen';
   panel.add(screen);
   HMI.screen = screen;
+  HMI.interactive.push(screen);
 
-  // 右侧按钮列：绿(启动) 红(停止) 黑色旋钮 红色急停蘑菇头
+  // 右侧按钮列：绿(启动) 红(停止) 黑色旋钮(自动/手动) 红色急停蘑菇头
   const bx = 0.168;
-  const btnRing = (y) => cyl(panel, 0.022, 0.022, 0.006, MAT.dark, bx, y, 0.022, { axis: 'z', seg: 24 });
-  btnRing(0.098);
-  cyl(panel, 0.017, 0.017, 0.014, MAT.greenBtn, bx, 0.098, 0.03, { axis: 'z', seg: 24 });
-  btnRing(0.052);
-  cyl(panel, 0.017, 0.017, 0.014, MAT.redBtn, bx, 0.052, 0.03, { axis: 'z', seg: 24 });
-  btnRing(0.006);
-  const knob = cyl(panel, 0.012, 0.014, 0.02, MAT.black, bx, 0.006, 0.032, { axis: 'z', seg: 20 });
-  knob.rotation.z = 0.6;
-  // 急停
-  cyl(panel, 0.03, 0.03, 0.008, MAT.estopYellow, bx, -0.062, 0.023, { axis: 'z', seg: 28 });
-  cyl(panel, 0.021, 0.024, 0.016, MAT.estopRed, bx, -0.062, 0.033, { axis: 'z', seg: 28 });
-  const mTop = new Mesh(new SphereGeometry(0.021, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), MAT.estopRed);
-  mTop.rotation.x = Math.PI / 2; mTop.position.set(bx, -0.062, 0.041); mTop.castShadow = true;
-  panel.add(mTop);
-  // 屏幕下方的小指示灯
+  const mkButton = (y, mat, action, radius = 0.0175) => {
+    const grp = new Group(); grp.position.set(bx, y, 0.02); grp.userData.action = action; panel.add(grp);
+    const ring = new Mesh(new CylinderGeometry(0.023, 0.023, 0.007, 26), MAT.dark);
+    ring.rotation.x = Math.PI / 2; ring.position.z = 0.0035; grp.add(ring);
+    const cap = new Mesh(new CylinderGeometry(radius, radius, 0.015, 26), mat);
+    cap.rotation.x = Math.PI / 2; cap.position.z = 0.012; grp.add(cap);
+    grp.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    HMI.interactive.push(grp);
+    return grp;
+  };
+  HMI.btnGreen = mkButton(0.098, MAT.greenBtn, 'start');
+  HMI.btnRed = mkButton(0.052, MAT.redBtn, 'stop');
+  // 黑色选择旋钮（自动 / 手动）
+  {
+    const grp = new Group(); grp.position.set(bx, 0.006, 0.02); grp.userData.action = 'mode'; panel.add(grp);
+    const ring = new Mesh(new CylinderGeometry(0.022, 0.022, 0.007, 26), MAT.dark);
+    ring.rotation.x = Math.PI / 2; ring.position.z = 0.0035; grp.add(ring);
+    const knob = new Mesh(new CylinderGeometry(0.012, 0.014, 0.022, 20), MAT.black);
+    knob.rotation.x = Math.PI / 2; knob.position.z = 0.015; grp.add(knob);
+    const tick = new Mesh(new BoxGeometry(0.003, 0.014, 0.003), MAT.consoleBody);
+    tick.position.set(0, 0.007, 0.0272); tick.rotation.z = 0.5; grp.add(tick);
+    grp.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    HMI.knob = grp;
+    HMI.interactive.push(grp);
+  }
+  // 红色急停蘑菇头（按下时沿面板法线缩进）
+  {
+    const grp = new Group(); grp.position.set(bx, -0.062, 0.02); grp.userData.action = 'estop'; panel.add(grp);
+    const base = new Mesh(new CylinderGeometry(0.031, 0.031, 0.008, 30), MAT.estopYellow);
+    base.rotation.x = Math.PI / 2; base.position.z = 0.004; grp.add(base);
+    const cap = new Group(); grp.add(cap);
+    const stem = new Mesh(new CylinderGeometry(0.011, 0.013, 0.016, 20), MAT.estopRed);
+    stem.rotation.x = Math.PI / 2; stem.position.z = 0.016; cap.add(stem);
+    const head = new Mesh(new CylinderGeometry(0.023, 0.021, 0.016, 28), MAT.estopRed);
+    head.rotation.x = Math.PI / 2; head.position.z = 0.030; cap.add(head);
+    const dome = new Mesh(new SphereGeometry(0.023, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), MAT.estopRed);
+    dome.rotation.x = Math.PI / 2; dome.position.z = 0.038; dome.scale.set(1, 0.45, 1); cap.add(dome);
+    HMI.estopCap = cap;
+    grp.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    HMI.interactive.push(grp);
+  }
+  // 屏幕下方的小状态指示灯
   HMI.panelLedMat = new MeshBasicMaterial({ color: 0x2c6e46 });
   const pled = new Mesh(new SphereGeometry(0.006, 12, 10), HMI.panelLedMat);
   pled.position.set(-0.2, -0.128, 0.023);
   panel.add(pled);
+  HMI.panelLed = pled;
 }
+
+// ---------- 中间前方：换工具台（备用夹爪支架） ----------
+{
+  const g = new Group(); g.name = 'toolstand'; world.add(g);
+  const tx = 0.10, tz = 0.43;
+  box(g, 0.16, 0.01, 0.13, MAT.aluBrushed, tx, TABLE_Y + 0.005, tz);
+  for (const sx of [-0.065, 0.065]) for (const sz of [-0.045, 0.045]) addScrew(g, tx + sx, TABLE_Y + 0.01, tz + sz, 0, 1, 0, 0.8);
+  addExtrusion(g, 0.12, tx - 0.04, TABLE_Y + 0.07, tz - 0.045, 'y', 0.025);
+  box(g, 0.085, 0.022, 0.075, MAT.alu, tx - 0.005, TABLE_Y + 0.133, tz - 0.018);
+  // 备用夹爪（挂在支架上）
+  const tg = new Group(); tg.position.set(tx + 0.008, TABLE_Y + 0.108, tz + 0.014); g.add(tg);
+  rbox(tg, 0.105, 0.036, 0.055, 0.008, MAT.dark, 0, 0, 0);
+  box(tg, 0.09, 0.006, 0.02, MAT.steel, 0, 0.021, 0);
+  for (const sx of [-0.03, 0.03]) {
+    rbox(tg, 0.014, 0.045, 0.034, 0.003, MAT.steel, sx, -0.04, 0);
+    box(tg, 0.005, 0.028, 0.03, MAT.rubber, sx + (sx < 0 ? 0.009 : -0.009), -0.042, 0);
+  }
+  cyl(tg, 0.007, 0.007, 0.02, MAT.blueFitting, -0.028, 0.0, -0.038, { axis: 'z', seg: 12 });
+  cyl(tg, 0.007, 0.007, 0.02, MAT.blueFitting, 0.028, 0.0, -0.038, { axis: 'z', seg: 12 });
+}
+
+// ---------- 中间前方：气缸滑台（导轨 + 气缸 + 滑块夹具 + 蓝色气管） ----------
+{
+  const g = new Group(); g.name = 'slide'; world.add(g);
+  const sx0 = -0.16, sz0 = 0.31;
+  box(g, 0.17, 0.012, 0.16, MAT.aluBrushed, sx0, TABLE_Y + 0.006, sz0);
+  for (const cx of [-0.07, 0.07]) for (const cz of [-0.065, 0.065]) addScrew(g, sx0 + cx, TABLE_Y + 0.012, sz0 + cz, 0, 1, 0, 0.75);
+  // 两端座
+  for (const ez of [-0.06, 0.06]) box(g, 0.12, 0.04, 0.035, MAT.alu, sx0, TABLE_Y + 0.032, sz0 + ez);
+  // 两根圆导轨
+  for (const rx of [-0.038, 0.038]) cyl(g, 0.006, 0.006, 0.15, MAT.steel, sx0 + rx, TABLE_Y + 0.04, sz0, { axis: 'z', seg: 16 });
+  // 气缸缸体 + 活塞杆
+  cyl(g, 0.017, 0.017, 0.13, MAT.dark, sx0, TABLE_Y + 0.048, sz0, { axis: 'z', seg: 24 });
+  cyl(g, 0.007, 0.007, 0.026, MAT.steel, sx0, TABLE_Y + 0.048, sz0 + 0.078, { axis: 'z', seg: 14 });
+  // 滑块
+  const car = new Group(); car.position.set(sx0, TABLE_Y + 0.055, sz0 + 0.015); g.add(car);
+  box(car, 0.10, 0.018, 0.065, MAT.aluBrushed, 0, 0.012, 0);
+  for (const rx of [-0.038, 0.038]) box(car, 0.026, 0.016, 0.03, MAT.dark, rx, 0.0, 0);
+  box(car, 0.06, 0.022, 0.05, MAT.alu, 0, 0.032, 0);
+  // 小齿轮环夹具
+  const ring = new Mesh(new TorusGeometry(0.021, 0.006, 10, 28), MAT.steel);
+  ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.050, 0); ring.castShadow = true; car.add(ring);
+  cyl(car, 0.012, 0.012, 0.007, MAT.dark, 0, 0.047, 0, { seg: 20 });
+  // 蓝色气管两条
+  tube(g, [[sx0 + 0.014, TABLE_Y + 0.052, sz0 + 0.07], [sx0 + 0.055, TABLE_Y + 0.062, sz0 + 0.092], [sx0 + 0.078, TABLE_Y + 0.085, sz0 + 0.05], [sx0 + 0.07, TABLE_Y + 0.095, sz0 + 0.0]], 0.0035, MAT.blueFitting, 24, 6);
+  tube(g, [[sx0 - 0.014, TABLE_Y + 0.052, sz0 - 0.07], [sx0 - 0.055, TABLE_Y + 0.062, sz0 - 0.092], [sx0 - 0.078, TABLE_Y + 0.085, sz0 - 0.04], [sx0 - 0.07, TABLE_Y + 0.095, sz0 + 0.0]], 0.0035, MAT.blueFitting, 24, 6);
+  // 白色快插接头
+  cyl(g, 0.009, 0.009, 0.018, MAT.consoleBody, sx0 + 0.07, TABLE_Y + 0.1, sz0, { seg: 12 });
+  cyl(g, 0.009, 0.009, 0.018, MAT.consoleBody, sx0 - 0.07, TABLE_Y + 0.1, sz0, { seg: 12 });
+}
+
+// ---------- 左侧台边：示教器（屏幕 + 摇杆 + 急停 + 红缆） ----------
+{
+  const g = new Group(); g.name = 'pendant';
+  g.position.set(-0.86, TABLE_Y, 0.40);
+  g.rotation.y = 0.55;
+  world.add(g);
+  // 底座 + 支撑立柱（示教器斜靠）
+  box(g, 0.20, 0.012, 0.15, MAT.aluBrushed, 0, 0.006, 0);
+  for (const sx of [-0.085, 0.085]) for (const sz of [-0.06, 0.06]) addScrew(g, sx, 0.012, sz, 0, 1, 0, 0.8);
+  addExtrusion(g, 0.17, 0, 0.097, -0.085, 'y', 0.03);
+  box(g, 0.15, 0.012, 0.02, MAT.alu, 0, 0.012, 0.10);
+
+  const pg = new Group();
+  pg.position.set(0, 0.12, 0.005);
+  pg.rotation.x = -1.0;
+  g.add(pg);
+  // 机身
+  const body = new Mesh(new RoundedBoxGeometry(0.26, 0.22, 0.038, 5, 0.022), MAT.pendBody);
+  body.castShadow = true; body.receiveShadow = true; pg.add(body);
+  // 屏幕
+  const bezel = new Mesh(new RoundedBoxGeometry(0.228, 0.106, 0.01, 3, 0.012), MAT.black);
+  bezel.position.set(0, 0.036, 0.019); bezel.castShadow = true; pg.add(bezel);
+  const scr = new Mesh(new PlaneGeometry(0.214, 0.092), MAT.pendScreen);
+  scr.position.set(0, 0.036, 0.0244); scr.userData.noAO = true; pg.add(scr);
+  // 下半操作面板 + 摇杆
+  const low = new Mesh(new RoundedBoxGeometry(0.228, 0.062, 0.008, 3, 0.01), MAT.black);
+  low.position.set(0, -0.064, 0.019); low.castShadow = true; pg.add(low);
+  cyl(pg, 0.030, 0.034, 0.008, MAT.rubber, 0, -0.064, 0.028, { seg: 24 });
+  cyl(pg, 0.017, 0.021, 0.014, MAT.black, 0, -0.064, 0.036, { seg: 24 });
+  cyl(pg, 0.011, 0.013, 0.024, MAT.black, 0, -0.064, 0.048, { seg: 24 });
+  const ball = new Mesh(new SphereGeometry(0.016, 20, 14), MAT.rubber);
+  ball.position.set(0, -0.064, 0.064); ball.scale.set(1, 1, 0.75); ball.castShadow = true; pg.add(ball);
+  // 两侧白色小按键
+  for (const sx of [-0.09, 0.09]) for (const sy of [-0.052, -0.076]) {
+    const b = new Mesh(new RoundedBoxGeometry(0.024, 0.016, 0.004, 2, 0.003), MAT.consoleBody);
+    b.position.set(sx, sy, 0.024); pg.add(b);
+  }
+  // 顶部红色急停
+  cyl(pg, 0.02, 0.02, 0.008, MAT.estopYellow, 0, 0.114, 0, { seg: 24 });
+  cyl(pg, 0.014, 0.016, 0.016, MAT.estopRed, 0, 0.124, 0, { seg: 24 });
+  const etop = new Mesh(new SphereGeometry(0.015, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), MAT.estopRed);
+  etop.position.set(0, 0.132, 0); etop.castShadow = true; pg.add(etop);
+  // 红色线缆
+  tube(g, [[0.07, 0.085, 0.0], [0.12, 0.045, -0.03], [0.17, 0.02, -0.085], [0.215, 0.008, -0.105]], 0.006, MAT.redCable, 26, 8);
+}
+
+// 生成所有静态螺钉实例 + 示教器屏幕
+buildScrews();
+drawPendant();
 
 // ---------- 工件（黄色阳极氧化圆柱） ----------
 function makePartGeometry() {
@@ -1235,75 +1621,128 @@ function onPause() {
   uiDirty = true;
 }
 
+// 停止（屏幕“停止”/ 操作台红色按钮）：只停不继续，继续需按“启动”
+function onStop() {
+  if (M.estop) { showToast('急停中 — 请先按“复位”解除'); return; }
+  if (M.mode === 'manual') { showToast('手动模式下不执行自动流程'); return; }
+  if (M.tween) return;
+  if (M.running) {
+    M.running = false;
+    showToast('已停止 — 点击“启动”继续');
+  }
+  uiDirty = true;
+}
+
 /* =====================================================================
    7. 3D 触摸屏画面（装饰 + 同步部分状态）
    ===================================================================== */
 function drawHMI() {
   const g = hmiCanvas.getContext('2d');
   const w = 660, h = 440;
+  const rr = (x, y, ww, hh, r) => {
+    g.beginPath();
+    g.moveTo(x + r, y); g.lineTo(x + ww - r, y); g.arcTo(x + ww, y, x + ww, y + r, r);
+    g.lineTo(x + ww, y + hh - r); g.arcTo(x + ww, y + hh, x + ww - r, y + hh, r);
+    g.lineTo(x + r, y + hh); g.arcTo(x, y + hh, x, y + hh - r, r);
+    g.lineTo(x, y + r); g.arcTo(x, y, x + r, y, r);
+    g.closePath();
+  };
   // 背景
-  g.fillStyle = '#e9eef3'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#0d1722'; g.fillRect(0, 0, w, h);
   // 顶栏
-  g.fillStyle = '#1d5fae'; g.fillRect(0, 0, w, 58);
-  g.fillStyle = '#ffffff';
-  g.textBaseline = 'middle'; g.textAlign = 'left';
-  g.font = '700 27px "Microsoft YaHei", Arial, sans-serif';
-  g.fillText('ABB 机器人实训台', 20, 30);
-  g.textAlign = 'right';
-  g.font = '600 18px Arial, sans-serif';
-  g.fillStyle = '#cfe2ff';
-  g.fillText(M.mode === 'manual' ? '手动 MANUAL' : '自动 AUTO', w - 18, 30);
-  // 左侧：当前步序列表
-  g.fillStyle = '#ffffff'; g.fillRect(14, 72, 372, 352);
-  g.strokeStyle = '#cdd7e2'; g.lineWidth = 2; g.strokeRect(14, 72, 372, 352);
-  g.fillStyle = '#5a6b7d'; g.font = '600 16px "Microsoft YaHei", Arial, sans-serif';
-  g.fillText('流程步序', 30, 96);
-  for (let i = 0; i < STEP_NAMES.length; i++) {
-    const y = 124 + i * 29;
-    const active = i === M.step;
-    if (active) {
-      g.fillStyle = '#dcecff'; g.fillRect(24, y - 13, 352, 25);
-      g.fillStyle = '#1d5fae'; g.fillRect(24, y - 13, 5, 25);
-    }
-    g.textAlign = 'left';
-    g.fillStyle = active ? '#123e73' : '#7c8a99';
-    g.font = (active ? '700 ' : '500 ') + '17px "Microsoft YaHei", Arial, sans-serif';
-    g.fillText(String(i + 1).padStart(2, '0'), 38, y);
-    g.fillText(STEP_NAMES[i], 78, y);
-    if (active) {
-      g.textAlign = 'right'; g.fillStyle = '#1d5fae'; g.font = '700 13px Arial, sans-serif';
-      g.fillText(STEP_TAGS[i], 366, y);
-    }
-  }
-  // 右侧：状态与按钮
-  const rx = 400, rw = 246;
-  g.textAlign = 'left';
-  const card = (y, hh, label, value, vcolor) => {
-    g.fillStyle = '#ffffff'; g.fillRect(rx, y, rw, hh);
-    g.strokeStyle = '#cdd7e2'; g.lineWidth = 2; g.strokeRect(rx, y, rw, hh);
-    g.fillStyle = '#7c8a99'; g.font = '500 14px "Microsoft YaHei", Arial, sans-serif';
-    g.fillText(label, rx + 12, y + 20);
-    g.fillStyle = vcolor; g.font = '700 22px "Microsoft YaHei", Arial, sans-serif';
-    g.fillText(value, rx + 12, y + 46);
+  g.fillStyle = '#1d5fae'; g.fillRect(0, 0, w, 52);
+  g.fillStyle = '#ffffff'; g.textBaseline = 'middle'; g.textAlign = 'left';
+  g.font = '700 26px "Microsoft YaHei", Arial, sans-serif';
+  g.fillText('ABB 机器人实训台', 18, 27);
+  g.textAlign = 'right'; g.font = '600 17px "Microsoft YaHei", Arial, sans-serif'; g.fillStyle = '#d7e8ff';
+  g.fillText(M.mode === 'manual' ? '手动 MANUAL' : '自动 AUTO', w - 16, 27);
+  // 卡片
+  const card = (x, y, ww, hh) => {
+    g.fillStyle = 'rgba(255,255,255,0.055)';
+    rr(x, y, ww, hh, 10); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.09)'; g.lineWidth = 1.5; g.stroke();
   };
-  const stateText = M.estop ? '急停' : M.mode === 'manual' ? '手动' : M.running ? '运行中' : (M.started ? '已暂停' : '待机');
-  const stateColor = M.estop ? '#d1352b' : M.running ? '#1b8d4f' : M.started ? '#c07f13' : '#55677a';
-  card(72, 62, '运行状态', stateText, stateColor);
-  card(142, 62, '抓取计数', String(M.count).padStart(3, '0') + ' 件', '#1d5fae');
-  card(212, 62, '速度倍率', M.speed.toFixed(1) + '×', '#1d5fae');
-  // 按钮块
-  const btn = (x, y, bw, bh, bg, txt, fg) => {
-    g.fillStyle = bg; g.fillRect(x, y, bw, bh);
-    g.fillStyle = fg; g.textAlign = 'center'; g.font = '700 19px "Microsoft YaHei", Arial, sans-serif';
-    g.fillText(txt, x + bw / 2, y + bh / 2 + 1);
+  const label = (txt, x, y) => {
+    g.fillStyle = '#7f93a8'; g.font = '600 14px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    g.fillText(txt, x, y);
   };
-  btn(rx, 288, 116, 58, M.running ? '#1b8d4f' : '#3aa568', '启动', '#ffffff');
-  btn(rx + 130, 288, 116, 58, '#d29a2a', '暂停', '#ffffff');
-  btn(rx, 356, 116, 58, '#4a6078', '复位', '#ffffff');
-  btn(rx + 130, 356, 116, 58, M.estop ? '#c0271f' : '#c9403a', '急停', '#ffffff');
+  // 运行状态
+  card(14, 64, 376, 86);
+  label('运行状态', 28, 84);
+  const st = M.estop ? ['急停报警', '#ff5a52'] : M.mode === 'manual' ? ['手动模式', '#2dd4bf'] : M.tween ? ['回零中', '#4da3ff'] : M.running ? ['运行中', '#3ddc84'] : M.started ? ['已暂停', '#ffb020'] : ['待机', '#9fb0c2'];
+  g.fillStyle = st[1]; g.font = '700 40px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText(st[0], 28, 120);
+  g.beginPath(); g.arc(356, 112, 9, 0, Math.PI * 2); g.fillStyle = st[1]; g.fill();
+  g.strokeStyle = st[1]; g.lineWidth = 3; g.beginPath(); g.arc(356, 112, 16, 0, Math.PI * 2); g.stroke();
+  // 抓取计数 / 运行时间
+  card(14, 160, 182, 96);
+  label('抓取计数', 28, 181);
+  g.fillStyle = '#ffffff'; g.font = '700 46px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText(String(M.count).padStart(3, '0'), 28, 224);
+  g.fillStyle = '#7f93a8'; g.font = '600 16px "Microsoft YaHei", Arial, sans-serif'; g.fillText('件', 134, 232);
+  card(206, 160, 184, 96);
+  label('运行时间', 220, 181);
+  const rt = M.runtime;
+  const rtTxt = String(Math.floor(rt / 60)).padStart(2, '0') + ':' + String(Math.floor(rt % 60)).padStart(2, '0') + '.' + Math.floor((rt * 10) % 10);
+  g.fillStyle = '#ffffff'; g.font = '700 34px Consolas, "Microsoft YaHei", monospace'; g.textBaseline = 'middle';
+  g.fillText(rtTxt, 220, 222);
+  // 当前步序
+  card(14, 266, 376, 66);
+  label('当前步序', 28, 284);
+  g.fillStyle = '#d6e7ff'; g.font = '700 23px "Microsoft YaHei", Arial, sans-serif'; g.textBaseline = 'middle';
+  g.fillText(String(M.step + 1).padStart(2, '0') + ' · ' + STEP_NAMES[M.step], 28, 310);
+  // 速度 / 模式 / 单步
+  card(14, 342, 376, 52);
+  g.fillStyle = '#9cb2c8'; g.font = '600 17px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText('速度 ' + M.speed.toFixed(1) + '×', 28, 369);
+  g.fillText('模式 ' + (M.mode === 'manual' ? '手动' : '自动'), 158, 369);
+  g.fillText(M.single ? '单步' : '连续', 290, 369);
+  // 右侧三个大按钮
+  const BTN = {
+    start: { x: 404, y: 64, w: 242, h: 104, label: '启动', sub: 'START', c: ['#1d9a57', '#27b467'], hover: '#2fc775' },
+    stop: { x: 404, y: 182, w: 242, h: 104, label: '停止', sub: 'STOP', c: ['#b83a34', '#cf463f'], hover: '#e05a52' },
+    reset: { x: 404, y: 300, w: 242, h: 104, label: '复位', sub: 'RESET', c: ['#3b5f85', '#48779f'], hover: '#5d92c2' },
+  };
+  HMI.btn = BTN;
+  const drawBtn = (id, b) => {
+    const hovered = HMI.hover === id;
+    const grad = g.createLinearGradient(0, b.y, 0, b.y + b.h);
+    grad.addColorStop(0, hovered ? b.hover : b.c[1]);
+    grad.addColorStop(1, hovered ? b.c[1] : b.c[0]);
+    g.fillStyle = grad; rr(b.x, b.y, b.w, b.h, 14); g.fill();
+    g.strokeStyle = hovered ? '#ffffff' : 'rgba(255,255,255,0.22)'; g.lineWidth = hovered ? 3 : 2; g.stroke();
+    if ((id === 'start' && M.running) || (id === 'stop' && M.started && !M.running && !M.estop)) {
+      g.strokeStyle = '#ffe28a'; g.lineWidth = 4; rr(b.x - 3, b.y - 3, b.w + 6, b.h + 6, 16); g.stroke();
+    }
+    if (id === 'reset' && M.estop) {
+      g.strokeStyle = HMI.alarmPhase ? '#ffd24a' : '#ff5a52'; g.lineWidth = 7; rr(b.x - 5, b.y - 5, b.w + 10, b.h + 10, 18); g.stroke();
+    }
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 40px "Microsoft YaHei", Arial, sans-serif';
+    g.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 - 10);
+    g.fillStyle = 'rgba(255,255,255,0.72)'; g.font = '700 14px Arial, sans-serif';
+    g.fillText(b.sub, b.x + b.w / 2, b.y + b.h / 2 + 30);
+  };
+  drawBtn('start', BTN.start); drawBtn('stop', BTN.stop); drawBtn('reset', BTN.reset);
   // 底部进度条
-  g.fillStyle = '#cbd6e2'; g.fillRect(14, 430, w - 28, 4);
-  g.fillStyle = '#1d5fae'; g.fillRect(14, 430, (w - 28) * ((M.step + 1) / STEP_NAMES.length), 4);
+  g.fillStyle = '#1c2a3a'; g.fillRect(14, 420, 632, 8);
+  g.fillStyle = '#4da3ff'; g.fillRect(14, 420, 632 * ((M.step + 1) / STEP_NAMES.length), 8);
+  // 急停报警覆盖层（盖在左侧信息区上，不挡右侧按钮）
+  if (M.estop) {
+    g.fillStyle = 'rgba(150,16,16,' + (HMI.alarmPhase ? 0.92 : 0.78) + ')';
+    rr(14, 64, 376, 330, 12); g.fill();
+    g.strokeStyle = '#ff6b5e'; g.lineWidth = 4; rr(14, 64, 376, 330, 12); g.stroke();
+    g.fillStyle = '#ffd24a'; g.beginPath(); g.moveTo(202, 124); g.lineTo(248, 204); g.lineTo(156, 204); g.closePath(); g.fill();
+    g.fillStyle = '#8e1010'; g.font = '900 54px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('!', 202, 170);
+    g.fillStyle = '#ffffff'; g.font = '900 46px "Microsoft YaHei", Arial, sans-serif';
+    g.fillText('急停报警', 202, 246);
+    g.font = '700 20px Arial, sans-serif'; g.fillStyle = '#ffd9d5';
+    g.fillText('EMERGENCY STOP', 202, 288);
+    g.font = '600 20px "Microsoft YaHei", Arial, sans-serif'; g.fillStyle = '#ffe7a3';
+    g.fillText('请按下【复位】解除急停', 202, 334);
+    g.strokeStyle = HMI.alarmPhase ? '#ff3b30' : '#ff7a70'; g.lineWidth = 12;
+    g.strokeRect(6, 6, w - 12, h - 12);
+  }
   hmiTex.needsUpdate = true;
 }
 
@@ -1393,7 +1832,7 @@ function syncUI(force = false) {
 
   // 状态标签
   let st;
-  if (M.estop) st = ['estop', '急停'];
+  if (M.estop) st = ['alarm', '急停'];
   else if (M.mode === 'manual') st = ['manual', '手动模式'];
   else if (M.tween) st = ['reset', '回零中'];
   else if (M.running) st = ['run', '运行中'];
@@ -1480,8 +1919,22 @@ function syncUI(force = false) {
     }
   }
 
-  // 3D 面板小灯 & 屏幕
+  // 3D 操作台：状态灯 / 旋钮 / 急停按下 / 屏幕报警闪烁
   if (HMI.panelLedMat) HMI.panelLedMat.color.setHex(M.estop ? 0xd1352b : M.running ? 0x35d47f : M.started ? 0xe0a52a : 0x2c6e46);
+  if (HMI.knob && uiCache.knobMode !== M.mode) {
+    uiCache.knobMode = M.mode;
+    HMI.knob.rotation.z = M.mode === 'manual' ? -0.7 : 0.7;
+  }
+  if (HMI.estopCap && uiCache.estopCap !== M.estop) {
+    uiCache.estopCap = M.estop;
+    HMI.estopCap.position.z = M.estop ? -0.009 : 0;
+  }
+  if (M.estop) {
+    const ph = Math.floor(performance.now() / 450) % 2;
+    if (ph !== HMI.alarmPhase) { HMI.alarmPhase = ph; uiDirty = true; }
+  } else if (HMI.alarmPhase !== 0) {
+    HMI.alarmPhase = 0; uiDirty = true;
+  }
   if (uiDirty) {
     uiDirty = false;
     drawHMI();
@@ -1496,6 +1949,70 @@ function showToast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2300);
 }
+
+/* ---- 3D 屏幕上按钮 / 操作台实体按钮：射线拾取点击 ---- */
+const raycaster = new Raycaster();
+const _ndc = new Vector2();
+function pickHMI(ev) {
+  const rect = canvas.getBoundingClientRect();
+  _ndc.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(_ndc, camera);
+  const hits = raycaster.intersectObjects(HMI.interactive, true);
+  if (!hits.length) return null;
+  const hit = hits[0];
+  let o = hit.object, action = null;
+  while (o && !action) { action = (o.userData && o.userData.action) || null; o = o.parent; }
+  if (!action) return null;
+  if (action === 'screen') {
+    if (!hit.uv) return { action: null, hover: null, onScreen: true };
+    const px = hit.uv.x * hmiCanvas.width, py = (1 - hit.uv.y) * hmiCanvas.height;
+    for (const id of ['start', 'stop', 'reset']) {
+      const b = HMI.btn[id];
+      if (b && px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) return { action: 'scr-' + id, hover: id, onScreen: true };
+    }
+    return { action: null, hover: null, onScreen: true };
+  }
+  let hover = null;
+  if (action === 'start') hover = 'start';
+  else if (action === 'stop') hover = 'stop';
+  return { action, hover, onScreen: false };
+}
+function triggerHMI(action) {
+  if (!action) return;
+  if (action === 'start' || action === 'scr-start') onStart();
+  else if (action === 'stop' || action === 'scr-stop') onStop();
+  else if (action === 'reset' || action === 'scr-reset') resetAll();
+  else if (action === 'mode') setMode(M.mode === 'auto' ? 'manual' : 'auto');
+  else if (action === 'estop') toggleEstop();
+  uiDirty = true;
+}
+let hmiDown = null;
+canvas.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return;
+  const hit = pickHMI(ev);
+  if (!hit || (!hit.action && !hit.onScreen)) return;
+  ev.stopPropagation();
+  ev.preventDefault();
+  hmiDown = { x: ev.clientX, y: ev.clientY, action: hit.action };
+  controls.enabled = false;
+}, { capture: true });
+canvas.addEventListener('pointermove', (ev) => {
+  if (hmiDown) return;
+  const hit = pickHMI(ev);
+  const hover = hit ? hit.hover : null;
+  if (hover !== HMI.hover) { HMI.hover = hover; uiDirty = true; }
+  canvas.style.cursor = hit && (hit.action || hit.onScreen) ? 'pointer' : 'grab';
+});
+function hmiPointerEnd(ev, fire) {
+  if (!hmiDown) return;
+  const info = hmiDown; hmiDown = null;
+  controls.enabled = true;
+  const moved = Math.hypot(ev.clientX - info.x, ev.clientY - info.y);
+  if (fire && !moved && info.action) triggerHMI(info.action);
+}
+canvas.addEventListener('pointerup', (ev) => hmiPointerEnd(ev, true), { capture: true });
+canvas.addEventListener('pointercancel', (ev) => hmiPointerEnd(ev, false), { capture: true });
+canvas.addEventListener('pointerleave', () => { if (HMI.hover) { HMI.hover = null; uiDirty = true; } });
 
 // 按钮事件
 $('btnStart').addEventListener('click', onStart);
@@ -1575,7 +2092,7 @@ syncSlidersFromAngles();
 syncUI(true);
 window.__app = {
   CONFIG, M, POCKETS, HOME_POSE, PICK_POSE, PICK_ABOVE_POSE,
-  solveIK, setJointAngles, resetAll, setMode, onStart, onPause, toggleEstop, camera, controls, scene, renderer, RJ,
+  solveIK, setJointAngles, resetAll, setMode, onStart, onPause, onStop, toggleEstop, triggerHMI, HMI, camera, controls, scene, renderer, RJ,
   // 调试 / 自动化测试用：按固定步长推进仿真并立刻渲染一帧
   advance(seconds, dt = 1 / 60) {
     let t = 0;
