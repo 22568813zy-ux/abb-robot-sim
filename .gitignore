@@ -2,3 +2,5 @@ node_modules/
 abb-workcell/shots/
 .DS_Store
 Thumbs.db
+
+/实机对照.html

@@ -10,7 +10,7 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   page.on('console', m => { if (m.type()==='error') errors.push(m.text()); });
-  await page.goto(new URL('../abb-robot-workcell.html?test=1&quality=high',import.meta.url).href);
+  await page.goto(new URL('../abb-robot-workcell.html?test=1&quality=high&program=sort',import.meta.url).href);
   await page.waitForFunction(()=>window.__ready);
   await page.evaluate(()=> {
     document.querySelectorAll('.panel,.hint,#toast').forEach(e=>e.style.visibility='hidden');

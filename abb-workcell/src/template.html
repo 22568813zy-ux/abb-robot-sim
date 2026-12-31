@@ -197,6 +197,13 @@
   @media (max-height: 700px){
     .hint{ display: none; }
   }
+
+  .inspecting .panel,.inspecting .hint,.inspecting #toast{display:none}
+  #bayViews:not([hidden]){position:fixed;bottom:10px;left:50%;transform:translateX(-50%);display:flex;
+    padding:4px;background:#111923dc;gap:3px;z-index:10;border-radius:10px;white-space:nowrap}
+  #bayViews button {font:12px var(--font);cursor:pointer;border-radius:6px;background:none;color:#d7e3ea;border:none;padding:7px min(1.6vw,16px)}
+  #bayViews button.selected,#bayViews button:hover{background:#37516b;color:#fff}
+  [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -205,7 +212,7 @@
 <aside class="panel left" id="statusPanel">
   <div class="brand">
     <div class="brand-title">六轴机器人实训台</div>
-    <div class="brand-sub">ABB IRB 1200 · 抓取 / 搬运 / 码盘</div>
+    <div class="brand-sub">ABB IRB 1200 · 空爪轨迹 / 抓取码盘</div>
     <div class="brand-tag">非官方教学仿真</div>
   </div>
   <div class="panel-head">
@@ -227,6 +234,15 @@
   <div class="panel-head">
     <h2>控制面板</h2>
     <span class="pill idle" id="modePill">自动</span>
+  </div>
+  <div class="seg" id="program">
+    <button id="programVideo" type="button">实拍空爪轨迹</button>
+    <button id="programSort" type="button">三形状码盘</button>
+  </div>
+  <div id="filmTools">
+    <div class="row"><span>视频进度</span><b id="filmLabel"></b></div>
+    <input aria-label="定位实拍轨迹时间" id="videoTime" type="range" min="0" max="51.803" step="0.001" style="width:100%">
+    <button type="button" class="btn doorbtn" id="filmView">实拍观察角度</button>
   </div>
   <div class="btn-grid">
     <button class="btn start" id="btnStart" type="button">▶ 启动</button>
@@ -261,6 +277,7 @@
   </div>
 
   <button class="btn doorbtn" type="button" id="btnDoors">🚪 打开柜门</button>
+  <button class="btn doorbtn" type="button" id="btnInspect">柜内接线特写</button>
 
   <div class="manual off" id="manualBlock">
     <div class="manual-head"><span>手动关节 (J1–J6)</span><small id="manualHint">切换到手动后可拖动</small></div>
@@ -268,10 +285,16 @@
   </div>
 </aside>
 
+<nav id="bayViews" hidden aria-label="电气柜视角">
+  <button data-bay="main">电气板</button><button data-bay="upper">上排端子</button>
+  <button data-bay="lower">下排接线</button><button data-bay="left">左柜</button>
+  <button data-bay="exit">退出特写</button>
+</nav>
 <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · 双击复位 · 可直接点击 3D 触摸屏和操作台按钮</div>
 <div id="toast"></div>
 <div id="loader"><div><div class="spin"></div>正在构建实训台场景</div></div>
 
+<img id="cabinetAtlas" alt="" hidden src="/*__CABINET__*/">
 <img id="badgeSrc" alt="" hidden src="/*__BADGE__*/">
 <script>/*__LIB__*/</script>
 <script>/*__APP__*/</script>

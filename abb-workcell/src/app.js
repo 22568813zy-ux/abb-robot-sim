@@ -197,7 +197,14 @@ controls.maxPolarAngle = 1.48;
 controls.minDistance = 1.18;
 const viewDirection = new Vector3();
 controls.update();
-function clampView() {
+function clampView() {
+  if(inspection){
+    const t=controls.target, left=inspection.view==='left';
+    t.x=MathUtils.clamp(t.x,left?-.9:.125,left?-.14:.84);
+    t.y=MathUtils.clamp(t.y,.12,.64);t.z=left?.31:.14;
+    camera.position.z=Math.max(camera.position.z,left?.56:.345);
+    camera.lookAt(t);return;
+  }
   controls.target.x = MathUtils.clamp(controls.target.x, -0.85, 0.85);
   controls.target.y = MathUtils.clamp(controls.target.y, 0.35, 1.35);
   controls.target.z = MathUtils.clamp(controls.target.z, -0.45, 0.45);
@@ -217,8 +224,10 @@ function clampView() {
   camera.position.copy(t).addScaledVector(dir, MathUtils.clamp(distance,cell,maxDistance));
   camera.lookAt(t);
 }
-canvas.addEventListener('dblclick', () => {
-  camera.position.copy(DEFAULT_VIEW.pos);
+canvas.addEventListener('dblclick', () => {
+  if(inspection){inspectBay(inspection.view);return;}
+  camera.fov=fitFov(camera.aspect);camera.updateProjectionMatrix();
+  camera.position.copy(DEFAULT_VIEW.pos);
   controls.target.copy(DEFAULT_VIEW.tgt);
   controls.update();
 });
@@ -351,7 +360,7 @@ output.material.fragmentShader = output.material.fragmentShader
 let dragging = false, dragEndTimer = 0;
 function resize() {
   camera.aspect = innerWidth / innerHeight;
-  camera.fov = fitFov(camera.aspect);
+  camera.fov = document.body.classList.contains("inspecting") ? fitFov(camera.aspect,30,1.46) : fitFov(camera.aspect);
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight, false);
@@ -1076,6 +1085,45 @@ const cabTagTex = makeCanvasTex(256, 128, (gc, w, h) => {
   gc.font = '700 18px Arial, sans-serif'; gc.fillText('设备编号：JR-JQRSX-10', w / 2, 72);
   gc.fillStyle = '#7a8087'; gc.font = '600 13px Arial, sans-serif'; gc.fillText('电气控制柜 · CONTROL CABINET', w / 2, 102);
 });
+// 近看柜内时，视线局限在打开的门框内，退出后恢复原相机。
+let inspection = null;
+function inspectBay(which) {
+  if(!inspection && which!=='exit' && M.running)onStop();
+  const bar = document.getElementById('bayViews');
+  if(which==='exit'){
+    if(!inspection)return;
+    camera.position.copy(inspection.camera);controls.target.copy(inspection.target);
+    controls.minDistance=1.18;controls.maxDistance=6.2;
+    controls.minPolarAngle=.12;controls.maxPolarAngle=1.48;
+    controls.minAzimuthAngle=-Infinity;controls.maxAzimuthAngle=Infinity;
+    camera.fov=inspection.fov;camera.updateProjectionMatrix();
+    inspection=null;document.body.classList.remove('inspecting');bar.hidden=true;
+    controls.update();return;
+  }
+  if(!inspection){
+    inspection={camera:camera.position.clone(),target:controls.target.clone(),fov:camera.fov};
+    if(!DOORS.L.target)toggleDoors('L');
+    if(!DOORS.R.target)toggleDoors('R');
+    document.body.classList.add('inspecting');bar.hidden=false;
+  }
+  inspection.view=which;
+  const [x,y,z,d,dx,dy]={
+    main:[.483,.371,.14,.850,-.099,.164],upper:[.45,.518,.14,.690,.032,.060],
+    lower:[.478,.289,.14,.670,-.059,.16],left:[-.53,.323,.31,1.07,.08,.16]
+  }[which];
+  controls.minDistance=.24;controls.maxDistance=2.3;
+  controls.minPolarAngle=1.23;controls.maxPolarAngle=1.83;
+  controls.minAzimuthAngle=-.42;controls.maxAzimuthAngle=.42;
+  controls.target.set(x,y,z);camera.position.set(x+dx,y+dy,z+d);
+  camera.fov=fitFov( camera.aspect, 30, 1.46 );camera.updateProjectionMatrix();
+  controls.update();
+  bar.querySelectorAll('button').forEach(btn=>btn.classList.toggle('selected',btn.dataset.bay===which));
+}
+document.getElementById('btnInspect').onclick=()=>inspectBay('main');
+document.getElementById('bayViews').onclick=e=>{if(e.target.dataset.bay)inspectBay(e.target.dataset.bay);};
+addEventListener('keydown',e=>{if(e.key==='Escape')inspectBay('exit');});
+
+
 const DOORS = {
   L: { group: null, k: 0, target: 0, from: 0, t: 0, dur: 0.85, pivot: -1.92, pick: [] },
   R: { group: null, k: 0, target: 0, from: 0, t: 0, dur: 0.85, pivot: 1.92, pick: [] },
@@ -1094,9 +1142,10 @@ function stepDoors(dtReal) {
     }
   }
   DOORS.interior.visible = DOORS.L.k > 0 || DOORS.R.k > 0;
-  if (DOORS.light) DOORS.light.intensity = 0.95 * Math.max(DOORS.L.k || 0, DOORS.R.k || 0);
+  if (DOORS.light) DOORS.light.intensity = 0.72 * Math.max(DOORS.L.k || 0, DOORS.R.k || 0);
 }
-function toggleDoors(which) {
+function toggleDoors(which) {
+  if(inspection && (which ? DOORS[which].target : true)) inspectBay('exit');
   let open;
   if (which === 'L' || which === 'R') {
     const d = DOORS[which];
@@ -1278,7 +1327,7 @@ function toggleDoors(which) {
     mkDoor('L'); mkDoor('R');
     // 柜内照明（开门时亮起）
     DOORS.light = new PointLight(0xfff1df, 0, 2.6, 1.9);
-    DOORS.light.position.set(0, 0.60, 0.26);
+    DOORS.light.position.set(.343,.58,.68);
     g.add(DOORS.light);
   }
 
@@ -1293,470 +1342,281 @@ function toggleDoors(which) {
   DOORS.interior = interior;
   g.add(interior);
   {
-  const g = interior;
-  const CM = {
-    inner: new MeshStandardMaterial({ color: 0xb9bbb7, roughness: 0.62, metalness: 0.14 }),
-    plate: new MeshStandardMaterial({ color: 0xb0b2ae, roughness: 0.58, metalness: 0.26 }),
-    duct: new MeshStandardMaterial({ color: 0xb2b3af, roughness: 0.55, metalness: 0.12 }),
-    slot: new MeshStandardMaterial({ color: 0x23262a, roughness: 0.82, metalness: 0.1 }),
-    rail: new MeshStandardMaterial({ color: 0xb9bec4, roughness: 0.32, metalness: 0.85, envMapIntensity: 1.5 }),
-    breakerWhite: new MeshStandardMaterial({ color: 0xe8eaec, roughness: 0.45, metalness: 0.05 }),
-    breakerBlue: new MeshStandardMaterial({ color: 0x1f5fae, roughness: 0.4, metalness: 0.1 }),
-    meterBlack: new MeshStandardMaterial({ color: 0x181a1d, roughness: 0.5, metalness: 0.25 }),
-    meterGreen: new MeshStandardMaterial({ color: 0x4f9c59, roughness: 0.45, metalness: 0.1 }),
-    deviceGrey: new MeshStandardMaterial({ color: 0x8d9399, roughness: 0.42, metalness: 0.4 }),
-    vfdDark: new MeshStandardMaterial({ color: 0x3a3e42, roughness: 0.52, metalness: 0.25 }),
-    psuMetal: new MeshStandardMaterial({ color: 0xa9b1b4, roughness: 0.35, metalness: 0.62 }),
-    psuTeal: new MeshStandardMaterial({ color: 0x2f8e9b, roughness: 0.45, metalness: 0.25 }),
-    plcGrey: new MeshStandardMaterial({ color: 0x7d8288, roughness: 0.48, metalness: 0.22 }),
-    termGrey: new MeshStandardMaterial({ color: 0xbfc2c5, roughness: 0.55, metalness: 0.15 }),
-    termBlack: new MeshStandardMaterial({ color: 0x1d1f22, roughness: 0.6, metalness: 0.2 }),
-    relayGrey: new MeshStandardMaterial({ color: 0xd7d9dc, roughness: 0.5, metalness: 0.06 }),
-    relayBlue: new MeshStandardMaterial({ color: 0x2b62ad, roughness: 0.45, metalness: 0.08 }),
-    clearCover: new MeshPhysicalMaterial({ color: 0xaad4e8, roughness: 0.06, transparent: true, opacity: 0.36, clearcoat: 1, depthWrite: false }),
-    plug: new MeshStandardMaterial({ color: 0x1a1d21, roughness: 0.6, metalness: 0.15 }),
-  };
-  const WM = {
-    red: new MeshStandardMaterial({ color: 0xb02f26, roughness: 0.55 }),
-    black: new MeshStandardMaterial({ color: 0x17191c, roughness: 0.6 }),
-    blue: new MeshStandardMaterial({ color: 0x2456b0, roughness: 0.55 }),
-    brown: new MeshStandardMaterial({ color: 0x7c4a2c, roughness: 0.58 }),
-    white: new MeshStandardMaterial({ color: 0xdededa, roughness: 0.55 }),
-    green: new MeshStandardMaterial({ color: 0x2aa155, roughness: 0.5 }),
-    pe: new MeshStandardMaterial({ color: 0xb6c934, roughness: 0.55 }),
-    grey: new MeshStandardMaterial({ color: 0x8e9398, roughness: 0.55 }),
-  };
-  for (const k of Object.keys(CM)) CM[k].name = 'cm_' + k;
-  for (const k of Object.keys(WM)) WM[k].name = 'wm_' + k;
-
-  // ---- 安装背板（浅灰钣金，靠前安装，便于开门看到器件） ----
-  const SUB_Z = -0.10;                          // 安装板正面
-  box(g, 1.94, 0.618, 0.012, CM.plate, 0, 0.379, SUB_Z - 0.006);
-  for (const sx of [-0.92, -0.46, 0, 0.46, 0.92]) for (const sy of [0.088, 0.67]) addScrew(g, sx, sy, SUB_Z, 0, 0, 1, 0.8);
-
-  // ---- 线槽（带槽孔） ----
-  const DUCT_Z = SUB_Z + 0.031;
-  const DUCT_FRONT = SUB_Z + 0.062;
-  const slotMats = [];
-  function duct(cx, cy, w, h, vertical = false) {
-    box(g, w, h, 0.062, CM.duct, cx, cy, DUCT_Z);
-    const step = 0.046;
-    if (!vertical) {
-      const n = Math.floor((w - 0.04) / step);
-      const start = cx - (n - 1) * step / 2;
-      for (let i = 0; i < n; i++) slotMats.push(new Matrix4().compose(new Vector3(start + i * step, cy, DUCT_FRONT + 0.0014), new Quaternion(), new Vector3(0.013, Math.min(0.030, h - 0.016), 0.003)));
-    } else {
-      const n = Math.floor((h - 0.04) / step);
-      const start = cy - (n - 1) * step / 2;
-      for (let i = 0; i < n; i++) slotMats.push(new Matrix4().compose(new Vector3(cx, start + i * step, DUCT_FRONT + 0.0014), new Quaternion(), new Vector3(Math.min(0.028, w - 0.016), 0.013, 0.003)));
-    }
-  }
-  duct(0, 0.655, 1.905, 0.048);
-  duct(0, 0.420, 1.905, 0.044);
-  duct(0, 0.102, 1.905, 0.048);
-  duct(-0.932, 0.3785, 0.046, 0.601, true);
-  duct(0.932, 0.3785, 0.046, 0.601, true);
-  {
-    const im = new InstancedMesh(new BoxGeometry(1, 1, 1), CM.slot, slotMats.length);
-    slotMats.forEach((m, i) => im.setMatrixAt(i, m));
-    im.name = 'ductSlots'; im.castShadow = false; im.receiveShadow = false;
-    g.add(im);
-  }
-
-  // ---- DIN 导轨 ----
-  function dinRail(x0, x1, y) {
-    box(g, x1 - x0, 0.035, 0.010, CM.rail, (x0 + x1) / 2, y, SUB_Z + 0.005);
-    for (let x = x0 + 0.07; x < x1 - 0.02; x += 0.17) box(g, 0.026, 0.010, 0.002, CM.slot, x, y, SUB_Z + 0.0115);
-  }
-  dinRail(-0.885, 0.62, 0.525);
-  dinRail(-0.885, 0.52, 0.255);
-  dinRail(-0.02, 0.50, 0.352);
-
-  // ---- 设备正面贴图（Canvas） ----
-  function frontMat(tex) { return new MeshBasicMaterial({ map: tex }); }
-  function devFront(w, h, x, y, z, tex) {
-    const m = new Mesh(new PlaneGeometry(w, h), frontMat(tex));
-    m.position.set(x, y, z); g.add(m); return m;
-  }
-  const DB = SUB_Z + 0.010;                     // 器件背面 Z（贴在导轨正面）
-  const devBox = (x, y, w, h, d, mat) => box(g, w, h, d, mat, x, y, DB + d / 2);
-
-  function drawBreakerTex(model, rating) {
-    return makeCanvasTex(128, 256, (gc, w, h) => {
-      gc.fillStyle = '#eef0f2'; gc.fillRect(0, 0, w, h);
-      gc.fillStyle = '#1f5fae'; gc.fillRect(0, 0, w, 40);
-      gc.fillStyle = '#ffffff'; gc.font = '700 24px Arial, sans-serif'; gc.textAlign = 'center'; gc.textBaseline = 'middle';
-      gc.fillText('CHNT', w / 2, 21);
-      const parts = model.split(' ');
-      gc.fillStyle = '#2b3035'; gc.font = '700 22px Arial, sans-serif';
-      gc.fillText(parts[0], w / 2, 62);
-      gc.fillText(parts[1] || '', w / 2, 86);
-      gc.fillStyle = '#6a7076'; gc.font = '600 12px Arial, sans-serif';
-      gc.fillText(rating, w / 2, 108);
-      gc.fillStyle = '#9aa0a4';
-      for (const cx of [w * 0.28, w * 0.72]) { gc.beginPath(); gc.arc(cx, 228, 8, 0, 7); gc.fill(); }
-      gc.fillStyle = '#a9aeb3'; gc.font = '700 11px Arial, sans-serif'; gc.fillText('I·ON', w / 2 - 20, 142); gc.fillText('O·OFF', w / 2 + 20, 142);
-      gc.strokeStyle = '#c3c6c9'; gc.lineWidth = 2; gc.strokeRect(2, 2, w - 4, h - 4);
-    });
-  }
-  const meterTex = makeCanvasTex(256, 256, (gc, w, h) => {
-    gc.fillStyle = '#15171a'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#ff2d20'; gc.font = '900 84px Consolas, monospace'; gc.textAlign = 'center'; gc.textBaseline = 'middle';
-    gc.fillText('103', w / 2, 62);
-    gc.fillStyle = '#e8e8e8'; gc.font = '600 13px Arial, sans-serif'; gc.fillText('B   S   P', w / 2, 114);
-    gc.fillStyle = '#48e07a'; gc.beginPath(); gc.arc(74, 114, 5, 0, 7); gc.fill();
-    for (let i = 0; i < 4; i++) {
-      gc.beginPath(); gc.arc(50 + i * 52, 156, 12, 0, 7); gc.fillStyle = '#2a2d31'; gc.fill(); gc.strokeStyle = '#5a5e63'; gc.lineWidth = 2; gc.stroke();
-    }
-    gc.fillStyle = '#c9ced3'; gc.font = '600 14px Arial, sans-serif'; gc.fillText('CH1    CH2    CH3    CH4', w / 2, 184);
-    gc.fillStyle = '#8d949b'; gc.font = '600 12px Arial, sans-serif'; gc.fillText('24V+  TR1  TR2  TR3  TR4  COM', w / 2, 210);
-    gc.fillStyle = '#1f5fae'; gc.fillRect(92, 222, 72, 24);
-    gc.fillStyle = '#e8eef5'; gc.font = '600 13px Arial, sans-serif'; gc.fillText('RS232', 128, 235);
-  });
-  const vfdTex = makeCanvasTex(160, 256, (gc, w, h) => {
-    gc.fillStyle = '#383c40'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#e9eef2'; gc.font = '700 15px Arial, sans-serif'; gc.textAlign = 'left'; gc.textBaseline = 'middle';
-    gc.fillText('SIEMENS', 10, 16);
-    gc.fillStyle = '#c9d2d8'; gc.font = '600 12px Arial, sans-serif'; gc.textAlign = 'right'; gc.fillText('SINAMICS V20', w - 8, 34);
-    gc.fillStyle = '#b7c6a0'; gc.fillRect(14, 50, w - 28, 44);
-    gc.fillStyle = '#2c3326'; gc.font = '700 34px Consolas, monospace'; gc.textAlign = 'center'; gc.fillText('30.00', w / 2, 73);
-    // 按钮排
-    const btn = (x, col, txt) => { gc.fillStyle = col; gc.fillRect(x, 112, 28, 24); gc.fillStyle = '#fff'; gc.font = '700 14px Arial'; gc.textAlign = 'center'; gc.fillText(txt, x + 14, 125); };
-    btn(12, '#c0392b', 'O'); btn(46, '#2f8f4e', 'I'); btn(80, '#8d949b', 'M'); btn(114, '#5a6067', 'OK');
-    // 黄色警示
-    gc.fillStyle = '#f2c21f'; gc.beginPath(); gc.moveTo(26, 186); gc.lineTo(40, 210); gc.lineTo(12, 210); gc.closePath(); gc.fill();
-    gc.fillStyle = '#1c1c1c'; gc.font = '900 16px Arial'; gc.textAlign = 'center'; gc.fillText('!', 26, 203);
-    gc.fillStyle = '#e8edf0'; gc.font = '700 12px Arial'; gc.textAlign = 'left'; gc.fillText('DANGER', 48, 186);
-    gc.fillStyle = '#9aa2a8'; gc.font = '500 9px Arial'; gc.fillText('RISK OF ELECTRIC SHOCK', 48, 199); gc.fillText('HAZARDOUS VOLTAGE', 48, 210);
-    gc.fillStyle = '#1c1f22'; gc.fillRect(8, 232, w - 16, 20);
-    for (let i = 0; i < 6; i++) { gc.fillStyle = '#b8bdc2'; gc.fillRect(14 + i * 23, 236, 12, 12); }
-  });
-  const psuTex = makeCanvasTex(144, 256, (gc, w, h) => {
-    gc.fillStyle = '#aeb4b6'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#2f8e9b'; gc.fillRect(0, 0, w, 196);
-    gc.fillStyle = '#c9302c'; gc.fillRect(12, 16, 44, 22);
-    gc.fillStyle = '#ffffff'; gc.font = '900 16px Arial'; gc.textAlign = 'center'; gc.textBaseline = 'middle'; gc.fillText('MW', 34, 28);
-    gc.fillStyle = '#ffffff'; gc.font = '700 13px Arial'; gc.textAlign = 'left'; gc.fillText('MEAN WELL', 12, 52);
-    gc.font = '700 15px Arial'; gc.fillText('EDR-120-24', 12, 78);
-    gc.font = '600 10px Arial'; gc.fillStyle = '#dfecec';
-    gc.fillText('INPUT 100-240VAC 2.6A', 12, 100); gc.fillText('OUTPUT 24V 5A', 12, 114);
-    gc.fillText('DIN RAIL POWER SUPPLY', 12, 128);
-    gc.fillStyle = '#48e07a'; gc.beginPath(); gc.arc(120, 150, 5, 0, 7); gc.fill();
-    gc.fillStyle = '#e8f0f0'; gc.font = '600 9px Arial'; gc.fillText('DC OK', 110, 166);
-    gc.fillStyle = '#d8dee0'; gc.fillRect(0, 196, w, 60);
-    for (let i = 0; i < 4; i++) { gc.fillStyle = '#5a6064'; gc.beginPath(); gc.arc(26 + i * 30, 212, 7, 0, 7); gc.fill(); }
-    for (let i = 0; i < 3; i++) { gc.fillStyle = '#5a6064'; gc.beginPath(); gc.arc(34 + i * 36, 240, 7, 0, 7); gc.fill(); }
-  });
-  const switchTex = makeCanvasTex(220, 256, (gc, w, h) => {
-    gc.fillStyle = '#8e959b'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#e8edf2'; gc.font = '700 26px Arial'; gc.textAlign = 'left'; gc.textBaseline = 'middle'; gc.fillText('TP-LINK', 12, 28);
-    gc.font = '600 11px Arial'; gc.fillStyle = '#c9d2d9'; gc.fillText('TL-SG2008 工业级', 12, 48);
-    for (let i = 0; i < 4; i++) { gc.fillStyle = i < 2 ? '#48e07a' : '#2a2f34'; gc.beginPath(); gc.arc(20, 72 + i * 22, 5, 0, 7); gc.fill(); }
-    for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) {
-      gc.fillStyle = '#1a1d20'; gc.fillRect(48 + c * 38, 70 + r * 44, 28, 26);
-      gc.strokeStyle = '#5b6268'; gc.lineWidth = 2; gc.strokeRect(48 + c * 38, 70 + r * 44, 28, 26);
-    }
-    gc.fillStyle = '#c9d2d9'; gc.font = '600 10px Arial'; gc.textAlign = 'center';
-    for (let c = 0; c < 8; c++) gc.fillText(String(c + 1), 62 + (c % 4) * 38, 152 + Math.floor(c / 4) * 44);
-  });
-  const plcTex = makeCanvasTex(360, 210, (gc, w, h) => {
-    gc.fillStyle = '#7d8389'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#159a8a'; gc.fillRect(10, 10, 78, 20);
-    gc.fillStyle = '#ffffff'; gc.font = '700 15px Arial'; gc.textAlign = 'left'; gc.textBaseline = 'middle'; gc.fillText('SIEMENS', 14, 20);
-    gc.fillStyle = '#e6ebef'; gc.font = '600 15px Arial'; gc.textAlign = 'right'; gc.fillText('SIMATIC', w - 12, 22); gc.font = '700 15px Arial'; gc.fillText('S7-1200 G2', w - 12, 42);
-    gc.fillStyle = '#d4dbe0'; gc.font = '600 12px Arial'; gc.textAlign = 'left'; gc.fillText('CPU 1214C', 12, 182); gc.fillText('DC/DC/DC', 12, 197);
-    // LED 矩阵
-    const ledGrid = (ox, oy, cols, rows, label) => {
-      gc.fillStyle = '#cfd6dc'; gc.font = '600 10px Arial'; gc.textAlign = 'left'; gc.fillText(label, ox, oy - 12);
-      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-        gc.fillStyle = (r < 2 && c < 3) ? '#8fe36e' : '#3d444a';
-        gc.fillRect(ox + c * 13, oy + r * 14, 7, 8);
-      }
-      gc.fillStyle = '#b9c1c8'; gc.font = '600 8px Arial';
-      for (let r = 0; r < rows; r++) gc.fillText(String(r), ox - 10, oy + r * 14 + 4);
-      for (let c = 0; c < cols; c++) gc.fillText(String.fromCharCode(97 + (c >> 1)), ox + c * 13 + 1, oy + rows * 14 + 8);
-    };
-    ledGrid(40, 80, 8, 4, 'DI a');
-    ledGrid(160, 80, 8, 4, 'DQ a');
-    ledGrid(282, 80, 6, 4, 'DI b');
-    gc.fillStyle = '#e8edf2'; gc.font = '700 13px Arial'; gc.textAlign = 'left'; gc.fillText('RUN / STOP', 40, 150); gc.fillText('DIAG', 282, 62);
-    gc.strokeStyle = '#5b6167'; gc.lineWidth = 2; gc.strokeRect(1, 1, w - 2, h - 2);
-  });
-  const relayTex = makeCanvasTex(96, 200, (gc, w, h) => {
-    gc.fillStyle = '#d9dbde'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#2b62ad'; gc.fillRect(0, 0, w, 42);
-    gc.fillStyle = '#ffffff'; gc.font = '700 20px Arial'; gc.textAlign = 'center'; gc.textBaseline = 'middle'; gc.fillText('CHNT', w / 2, 22);
-    gc.fillStyle = '#333'; gc.font = '700 15px Arial'; gc.fillText('MY2N-J', w / 2, 62);
-    gc.fillStyle = '#666'; gc.font = '600 11px Arial'; gc.fillText('DC24V', w / 2, 82);
-    gc.fillStyle = '#48c878'; gc.beginPath(); gc.arc(w / 2, 112, 6, 0, 7); gc.fill();
-    gc.strokeStyle = '#b5b9bd'; gc.lineWidth = 2; gc.strokeRect(2, 2, w - 4, h - 4);
-  });
-  const termGreyTex = makeCanvasTex(64, 128, (gc, w, h) => {
-    gc.fillStyle = '#c3c6c9'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#7d8287'; gc.fillRect(0, 60, w, 8);
-    gc.fillStyle = '#8f959a'; gc.beginPath(); gc.arc(w / 2, 32, 13, 0, 7); gc.fill();
-    gc.fillStyle = '#2b2f33'; gc.beginPath(); gc.arc(w / 2, 32, 5, 0, 7); gc.fill();
-    gc.fillStyle = '#8f959a'; gc.beginPath(); gc.arc(w / 2, 98, 13, 0, 7); gc.fill();
-    gc.fillStyle = '#2b2f33'; gc.beginPath(); gc.arc(w / 2, 98, 5, 0, 7); gc.fill();
-  });
-  const termBlackTex = makeCanvasTex(96, 110, (gc, w, h) => {
-    gc.fillStyle = '#1c1e21'; gc.fillRect(0, 0, w, h);
-    gc.fillStyle = '#9aa0a6'; gc.beginPath(); gc.arc(w / 2, 28, 14, 0, 7); gc.fill();
-    gc.fillStyle = '#25282c'; gc.beginPath(); gc.arc(w / 2, 28, 6, 0, 7); gc.fill();
-    gc.fillStyle = '#9aa0a6'; gc.beginPath(); gc.arc(w / 2, 82, 14, 0, 7); gc.fill();
-    gc.fillStyle = '#25282c'; gc.beginPath(); gc.arc(w / 2, 82, 6, 0, 7); gc.fill();
-    gc.fillStyle = '#e7e7e4'; gc.fillRect(10, 52, w - 20, 14);
-  });
-
-  // ---- 导线 / 白色线号管 收集器（按颜色合并成少量网格） ----
-  const wireGeos = new Map();
-  const ferruleMats = [];
-  function addWire(pts, colorKey, radius = 0.0022) {
-    const curve = new CatmullRomCurve3(pts.map((p) => new Vector3(p[0], p[1], p[2])));
-    const geo = new TubeGeometry(curve, 18, radius, 6, false);
-    if (!wireGeos.has(colorKey)) wireGeos.set(colorKey, []);
-    wireGeos.get(colorKey).push(geo);
-  }
-  function addFerrule(x, y, z) {
-    ferruleMats.push(new Matrix4().compose(new Vector3(x, y, z), new Quaternion(), new Vector3(1, 1, 1)));
-  }
-  // 从端子竖直段弯入线槽正面 (-0.052)
-  function wireToDuct(x, yTerm, zTerm, dir, colorKey, ductY, dx = 0, radius = 0.0022, ferrule = true) {
-    const s = dir;                                    // +1 向上，-1 向下
-    addWire([
-      [x, yTerm, zTerm],
-      [x + dx * 0.3, yTerm + s * 0.016, zTerm + 0.006],
-      [x + dx * 0.7, yTerm + s * 0.034, zTerm - 0.012],
-      [x + dx, ductY, -0.053],
-    ], colorKey, radius);
-    if (ferrule) addFerrule(x + dx * 0.1, yTerm + s * 0.012, zTerm + 0.004);
-  }
-
-  // ============ 上排：断路器 ============
-  const brkDefs = [
-    { x: -0.833, w: 0.050, model: 'OUVT-X1', rating: 'Uc:230V~', top: ['red', 'black'], bot: ['red', 'black'] },
-    { x: -0.756, w: 0.096, model: 'NXB-63 C20', rating: '400V~ 50Hz', top: ['black', 'red'], bot: ['brown', 'blue'] },
-    { x: -0.656, w: 0.096, model: 'NXB-63 C16', rating: '400V~ 50Hz', top: ['red', 'black'], bot: ['blue', 'brown'] },
-    { x: -0.581, w: 0.050, model: 'NXB-63 C10', rating: '230V~', top: ['red', 'black'], bot: ['red', 'blue'] },
-    { x: -0.504, w: 0.096, model: 'NXBLE-32 C10', rating: '230V~ 30mA', top: ['red', 'black'], bot: ['blue', 'pe'] },
-  ];
-  for (const b of brkDefs) {
-    const d = 0.068, frontZ = DB + d;
-    devBox(b.x, 0.525, b.w, 0.088, d, CM.breakerWhite);
-    devFront(b.w - 0.004, 0.084, b.x, 0.525, frontZ + 0.0012, drawBreakerTex(b.model, b.rating));
-    box(g, b.w > 0.06 ? 0.046 : 0.020, 0.028, 0.016, CM.breakerBlue, b.x, 0.505, frontZ + 0.008);
-    const offs = b.w > 0.06 ? [-0.022, 0.022] : [-0.011, 0.011];
-    for (let i = 0; i < 2; i++) {
-      const tx = b.x + offs[i], zt = DB + 0.036;
-      wireToDuct(tx, 0.569, zt, +1, b.top[i], 0.647, (i ? 1 : -1) * 0.004, 0.0023);
-      wireToDuct(tx, 0.481, zt, -1, b.bot[i], 0.432, (i ? -1 : 1) * 0.004, 0.0023);
-    }
-  }
-
-  // ============ 上排：黑色数显表 ============
-  {
-    const cx = -0.385, cy = 0.525, w = 0.14, h = 0.14, d = 0.088, frontZ = DB + d;
-    devBox(cx, cy, w, h, d, CM.meterBlack);
-    devFront(w - 0.006, h - 0.006, cx, cy, frontZ + 0.0012, meterTex);
-    // 底部绿色接线端子
-    box(g, 0.072, 0.016, 0.022, CM.meterGreen, cx - 0.02, 0.451, frontZ - 0.002);
-    const cols = ['brown', 'red', 'blue', 'black'];
-    for (let i = 0; i < 4; i++) {
-      const tx = cx - 0.045 + i * 0.016;
-      wireToDuct(tx, 0.443, DB + d - 0.008, -1, cols[i], 0.432, 0.004 * (i - 1.5), 0.0019);
-    }
-    // RS232 插头 + 灰色通讯线
-    box(g, 0.022, 0.016, 0.016, CM.plug, cx + 0.038, 0.512, frontZ + 0.008);
-    addWire([[cx + 0.044, 0.512, frontZ + 0.014], [cx + 0.055, 0.503, frontZ + 0.034], [cx + 0.066, 0.470, 0.008], [cx + 0.075, 0.430, -0.053]], 'grey', 0.0038);
-    // 顶部两线进上排线槽
-    wireToDuct(cx - 0.03, 0.597, DB + 0.04, +1, 'red', 0.647, -0.004, 0.002);
-    wireToDuct(cx + 0.03, 0.597, DB + 0.04, +1, 'black', 0.647, 0.004, 0.002);
-  }
-
-  // ============ 上排：透明继电器模块 ============
-  {
-    const cx = -0.267, cy = 0.525, w = 0.06, h = 0.085;
-    box(g, w, 0.026, 0.05, CM.breakerWhite, cx, cy - 0.029, DB + 0.028);
-    const cover = box(g, w - 0.004, h * 0.78, 0.038, CM.clearCover, cx, cy + 0.012, DB + 0.055);
-    cover.castShadow = false; cover.userData.noAO = true;
-    box(g, 0.022, 0.026, 0.012, CM.breakerBlue, cx - 0.008, cy + 0.012, DB + 0.042);
-    box(g, 0.012, 0.030, 0.010, CM.breakerWhite, cx + 0.014, cy + 0.012, DB + 0.040);
-    wireToDuct(cx - 0.014, 0.568, DB + 0.04, +1, 'red', 0.647, -0.004, 0.0019);
-    wireToDuct(cx + 0.014, 0.568, DB + 0.04, +1, 'black', 0.647, 0.004, 0.0019);
-    wireToDuct(cx - 0.014, 0.482, DB + 0.04, -1, 'blue', 0.432, -0.004, 0.0019);
-    wireToDuct(cx + 0.014, 0.482, DB + 0.04, -1, 'blue', 0.432, 0.006, 0.0019);
-  }
-
-  // ============ 上排：灰色端子排（30 位 + 上下接线） ============
-  {
-    const n = 30, pitch = 0.026, x0 = -0.20 + pitch / 2, y = 0.525;
-    const bodyGeo = new BoxGeometry(0.022, 0.054, 0.054);
-    const bodies = new InstancedMesh(bodyGeo, CM.termGrey, n);
-    const faces = new InstancedMesh(new PlaneGeometry(0.022, 0.054), frontMat(termGreyTex), n);
-    for (let i = 0; i < n; i++) {
-      const x = x0 + i * pitch;
-      bodies.setMatrixAt(i, new Matrix4().makeTranslation(x, y, DB + 0.027));
-      faces.setMatrixAt(i, new Matrix4().makeTranslation(x, y, DB + 0.054 + 0.001));
-    }
-    bodies.name = 'termStrip'; g.add(bodies); g.add(faces);
-    const topCols = ['brown', 'red', 'black', 'brown', 'red', 'black', 'brown', 'red', 'brown', 'red', 'black', 'blue', 'white', 'brown', 'red', 'black', 'brown', 'red', 'brown', 'red', 'black', 'brown', 'red', 'blue', 'white', 'brown', 'red', 'black', 'brown', 'red'];
-    const botCols = ['brown', 'blue', 'brown', 'red', 'blue', 'brown', 'red', 'blue', 'blue', 'blue', 'brown', 'blue', 'blue', 'blue', 'blue', 'blue', 'blue', 'blue', 'brown', 'blue', 'blue', 'blue', 'blue', 'blue', 'blue', 'blue', 'blue', 'brown', 'blue', 'blue'];
-    for (let i = 0; i < n; i++) {
-      const x = x0 + i * pitch, zt = DB + 0.03;
-      wireToDuct(x, 0.552, zt, +1, topCols[i], 0.648, ((i % 3) - 1) * 0.004, 0.0016);
-      wireToDuct(x, 0.498, zt, -1, botCols[i], 0.432, (((i + 1) % 3) - 1) * 0.004, 0.0016);
-    }
-  }
-
-  // ============ 下排：SINAMICS V20 变频器 ============
-  {
-    const cx = -0.795, cy = 0.2675, w = 0.16, h = 0.225, d = 0.155, frontZ = DB + d;
-    devBox(cx, cy, w, h, d, CM.vfdDark);
-    devFront(w - 0.012, h - 0.012, cx, cy, frontZ + 0.0012, vfdTex);
-    // 顶部 2 根进线
-    wireToDuct(cx - 0.03, 0.380, DB + 0.05, +1, 'red', 0.418, -0.005, 0.0024);
-    wireToDuct(cx + 0.03, 0.380, DB + 0.05, +1, 'black', 0.418, 0.005, 0.0024);
-    // 底部 5 根出线
-    const cols = ['red', 'black', 'blue', 'brown', 'pe'];
-    for (let i = 0; i < 5; i++) {
-      const tx = cx - 0.05 + i * 0.025;
-      wireToDuct(tx, 0.155, DB + 0.05, -1, cols[i], 0.104, (i - 2) * 0.006, 0.0022);
-    }
-  }
-
-  // ============ 下排：明纬 EDR-120-24 开关电源 ============
-  {
-    const cx = -0.6375, cy = 0.258, w = 0.105, h = 0.185, d = 0.135, frontZ = DB + d;
-    devBox(cx, cy, w, h, d, CM.psuMetal);
-    devFront(w - 0.008, h - 0.008, cx, cy, frontZ + 0.0012, psuTex);
-    // 顶部绿色端子排 + 4 线（V- V- V+ V+）
-    box(g, 0.085, 0.018, 0.024, CM.meterGreen, cx, 0.356, DB + 0.06);
-    const topCols = ['blue', 'blue', 'red', 'red'];
-    for (let i = 0; i < 4; i++) {
-      const tx = cx - 0.0315 + i * 0.021;
-      wireToDuct(tx, 0.364, DB + 0.06, +1, topCols[i], 0.418, (i - 1.5) * 0.004, 0.002);
-    }
-    // 底部 L N PE 端子
-    const botCols = ['brown', 'blue', 'pe'];
-    for (let i = 0; i < 3; i++) {
-      const tx = cx - 0.026 + i * 0.026;
-      wireToDuct(tx, 0.161, DB + 0.06, -1, botCols[i], 0.104, (i - 1) * 0.005, 0.0022);
-    }
-  }
-
-  // ============ 下排：TP-LINK TL-SG2008 交换机 + 绿色网线 ============
-  {
-    const cx = -0.5075, cy = 0.262, w = 0.095, h = 0.135, d = 0.115, frontZ = DB + d;
-    devBox(cx, cy, w, h, d, CM.deviceGrey);
-    devFront(w - 0.006, h - 0.006, cx, cy, frontZ + 0.0012, switchTex);
-    // 网口插头（3 个）
-    for (const [px, py, col] of [[-0.02, 0.028, 'green'], [-0.02, -0.012, 'green'], [0.012, 0.028, 'grey']]) {
-      box(g, 0.016, 0.013, 0.022, CM.plug, cx + px - 0.008, cy + py - 0.008, frontZ + 0.011);
-    }
-    // 绿色网线 1：交换机 → 底部线槽
-    addWire([[cx - 0.028, cy + 0.02, frontZ + 0.02], [cx - 0.022, cy + 0.005, 0.085], [cx - 0.008, 0.155, 0.075], [cx + 0.004, 0.104, -0.053]], 'green', 0.0036);
-    // 绿色网线 2：交换机 → PLC 顶部网口
-    addWire([[cx - 0.028, cy - 0.02, frontZ + 0.02], [cx - 0.01, cy - 0.045, 0.075], [cx + 0.06, 0.30, 0.06], [-0.42, 0.345, 0.03], [-0.415, 0.35, -0.01]], 'green', 0.0036);
-    // 灰色网线：交换机 → 底部线槽
-    addWire([[cx + 0.004, cy + 0.02, frontZ + 0.02], [cx + 0.018, 0.18, 0.07], [cx + 0.03, 0.135, 0.015], [cx + 0.034, 0.104, -0.053]], 'grey', 0.0036);
-  }
-
-  // ============ 下排：SIEMENS S7-1200 G2 CPU 1214C ============
-  {
-    const cx = -0.295, cy = 0.265, w = 0.27, h = 0.16, d = 0.118, frontZ = DB + d;
-    devBox(cx, cy, w, h, d, CM.plcGrey);
-    devFront(w - 0.008, h - 0.008, cx, cy, frontZ + 0.0012, plcTex);
-    // 顶部蓝色线束（10 根）进中排线槽
-    for (let i = 0; i < 10; i++) {
-      const tx = cx - 0.115 + i * 0.025;
-      const col = (i === 4 || i === 9) ? 'white' : 'blue';
-      wireToDuct(tx, 0.346, DB + 0.05, +1, col, 0.415, (i - 4.5) * 0.0035, 0.0018);
-    }
-    // 底部出线（6 根）进下线槽
-    const bcols = ['blue', 'brown', 'blue', 'red', 'blue', 'brown'];
-    for (let i = 0; i < 6; i++) {
-      const tx = cx - 0.10 + i * 0.04;
-      wireToDuct(tx, 0.185, DB + 0.045, -1, bcols[i], 0.104, (i - 2.5) * 0.007, 0.002);
-    }
-    // 顶部 Pro。fiNet 网口（绿色网线已从交换机接入）
-    box(g, 0.024, 0.018, 0.01, CM.plug, cx - 0.12, 0.347, DB + 0.028);
-  }
-
-  // ============ 下排：CHNT 中间继电器 ×8 + 上方黑色端子排 ×10 ============
-  {
-    // 黑色端子排
-    const nb = 10, pitchB = 0.05, bx0 = 0.025, by = 0.352;
-    const bBodies = new InstancedMesh(new BoxGeometry(0.042, 0.046, 0.062), CM.termBlack, nb);
-    const bFaces = new InstancedMesh(new PlaneGeometry(0.042, 0.046), frontMat(termBlackTex), nb);
-    for (let i = 0; i < nb; i++) {
-      const x = bx0 + i * pitchB;
-      bBodies.setMatrixAt(i, new Matrix4().makeTranslation(x, by, DB + 0.031));
-      bFaces.setMatrixAt(i, new Matrix4().makeTranslation(x, by, DB + 0.062 + 0.001));
-    }
-    bBodies.name = 'blackTerminals'; g.add(bBodies); g.add(bFaces);
-
-    // 继电器 ×8
-    const nr = 8, pitchR = 0.06, rx0 = 0.024, ry = 0.255;
-    for (let i = 0; i < nr; i++) {
-      const x = rx0 + i * pitchR, d = 0.072, frontZ = DB + d;
-      devBox(x, ry, 0.048, 0.10, d, CM.relayGrey);
-      devFront(0.044, 0.096, x, ry, frontZ + 0.0012, relayTex);
-      // 继电器底座（略突出的蓝灰座）
-      box(g, 0.05, 0.022, 0.04, CM.relayBlue, x, ry - 0.042, DB + 0.02);
-      // 底部 2 根蓝色线进下线槽
-      wireToDuct(x - 0.013, 0.205, DB + 0.04, -1, 'blue', 0.104, -0.006, 0.0017);
-      wireToDuct(x + 0.013, 0.205, DB + 0.04, -1, 'blue', 0.104, 0.006, 0.0017);
-    }
-    // 黑色端子上下接线
-    for (let i = 0; i < nb; i++) {
-      const x = bx0 + i * pitchB;
-      const tcol = i % 3 === 0 ? 'red' : 'brown';
-      wireToDuct(x, 0.376, DB + 0.03, +1, tcol, 0.418, (i % 2 ? 1 : -1) * 0.005, 0.0019);
-      // 下方 → 继电器顶部（一一错位捆扎）
-      const ri = Math.min(nr - 1, Math.floor(i * nr / nb));
-      const rx = rx0 + ri * pitchR + (i % 2 ? 0.012 : -0.012);
-      addWire([
-        [x, 0.329, DB + 0.03],
-        [x, 0.318, DB + 0.02],
-        [rx, 0.313, DB + 0.03],
-        [rx, 0.305, DB + 0.05],
-      ], tcol, 0.0019);
-      addFerrule(x, 0.325, DB + 0.035);
-    }
-  }
-
-  // ============ 左侧竖向粗电源电缆（红/黑）+ 黄绿接地线 ============
-  {
-    const wires = [['red', -0.900, 0.0042], ['black', -0.890, 0.0042], ['red', -0.880, 0.0042], ['black', -0.870, 0.0042]];
-    for (const [col, x, r] of wires) {
-      addWire([[x, 0.118, -0.062], [x - 0.002, 0.28, -0.057], [x + 0.002, 0.48, -0.057], [x, 0.642, -0.058]], col, r);
-    }
-    addWire([[-0.863, 0.12, -0.056], [-0.861, 0.30, -0.052], [-0.864, 0.50, -0.052], [-0.861, 0.64, -0.058]], 'pe', 0.0024);
-  }
-
-  // ---- 合并导线（每种颜色 1 个网格）并生成线号管实例 ----
-  for (const [colKey, geos] of wireGeos) {
-    const merged = mergeGeometries(geos, false);
-    for (const gg of geos) gg.dispose();
-    if (!merged) continue;
-    const wm = new Mesh(merged, WM[colKey]);
-    wm.name = 'wires_' + colKey;
-    wm.castShadow = false; wm.receiveShadow = false;
-    g.add(wm);
-  }
-  {
-    const sleeveGeo = new CylinderGeometry(0.0029, 0.0029, 0.014, 10);
-    const sleeves = new InstancedMesh(sleeveGeo, WM.white, ferruleMats.length);
-    const ringGeo = new CylinderGeometry(0.0030, 0.0030, 0.0038, 10);
-    const rings = new InstancedMesh(ringGeo, WM.black, ferruleMats.length);
-    ferruleMats.forEach((m, i) => { sleeves.setMatrixAt(i, m); rings.setMatrixAt(i, m); });
-    sleeves.name = 'ferrules'; rings.name = 'ferruleMarks';
-    sleeves.castShadow = false; rings.castShadow = false;
-    g.add(sleeves, rings);
-  }
-}
-
-
+  // 照片 65、66、78–81、90。坐标按安装板左上角计，X 向右，Y 向下，Z 朝门。
+  const g = new Group();
+  g.position.set(.128,.655,.035); g.scale.setScalar(.001);
+  interior.add(g);
+  const paint=(color,roughness=.52,metalness=.15)=>new MeshStandardMaterial({color,roughness,metalness});
+  const cream=paint(0xc1bfb1), steel=paint(0x858682,.42,.54), zinc=paint(0xada28e,.45,.45);
+  const ivory=paint(0xd6d5cf), dark=paint(0x22232a), grey=paint(0x555860);
+  const blue=paint(0x134b9c), black=paint(0x0c0e13), plastic=paint(0x838d9b);
+  const green=paint(0x5a865b), glass=paint(0x9e9f9f,.23,.35);
+  const B=(x,y,z,w,h,d,m)=>box(g,w,h,d,m,x,-y,z);
+  const Rb=(x,y,z,w,h,d,r,m)=>rbox(g,w,h,d,r,m,x,-y,z);
+  const C=(x,y,z,r,d,m,axis='z')=>cyl(g,r,r,d,m,x,-y,z,{axis,seg:16});
+  function screw(x,y,z,r=2.8) {
+    C(x,y,z,r,1.3,MAT.steel); B(x,y,z+.75,1.4*r,.8,.32,black); B(x,y,z+.76,.8,1.4*r,.32,black);
+  }
+  // 独立器件的正面使用实拍投影纹理。背壳、端子和接头各自有真实深度。
+  const source = document.getElementById('cabinetAtlas');
+  const atlas = new LIB.Texture(source);
+  atlas.colorSpace=SRGBColorSpace; atlas.anisotropy=8;
+  if(source.complete) atlas.needsUpdate=true;
+  else source.addEventListener('load',()=>{atlas.needsUpdate=true;},{once:true});
+  const print = new MeshBasicMaterial({map:atlas,color:lin(1.24,1.24,1.24)});
+  function face(x,y,z,w,h,uv,mat=print){
+    const geom=new PlaneGeometry(w,h);
+    if(uv){
+      const [u,v,a,b]=uv, attr=geom.attributes.uv;
+      for(let i=0;i<4;i++) attr.setXY(i,(u+attr.getX(i)*a)/1536,1-(v+(1-attr.getY(i))*b)/1024);
+    }
+    const f=new Mesh(geom,mat); f.position.set(x,-y,z);g.add(f);return f;
+  }
+  const wireMats={};
+  for (const [k,v] of Object.entries({N:0x14151b,L:0x921e24,B:0x074ca5,T:0x834535,G:0x39962e,S:0xb0b1b2,Y:0xe9c12f,W:0xe7e6df}))
+    wireMats[k]=paint(v,.36,.08);
+  function cable(key,r,pts) {
+    const c=backing.image.getContext('2d');
+    c.save();
+    c.strokeStyle='rgba(25,19,18,.14)';c.lineWidth=r*2.4;
+    c.shadowColor='rgba(15,14,17,.68)';c.shadowBlur=10;c.beginPath();
+    for(const [x,y,z] of pts)c.lineTo(x+z*.055,y+z*.13);
+    c.stroke();c.restore();
+    const path=new CatmullRomCurve3(pts.map(([x,y,z])=>new Vector3(x,-y,z)));
+    const m=new Mesh(new TubeGeometry(path,Math.max(8,pts.length*3),r,r>3?9:6,false),wireMats[key]);
+    g.add(m);
+  }
+  const ids=['N','L','N11','L11','N13','N24','24','0.0','0.1','0.2','0.3','0.4','0.5','0.6','0.7','1.0','1.1','1.2','1.3'];
+  const letters=new MeshBasicMaterial({map:makeCanvasTex(1024,64,(ctx,w,h)=>{
+    ctx.fillStyle='#ebeae3';ctx.fillRect(0,0,w,h);ctx.fillStyle='#20212b';ctx.textAlign='center';
+    ctx.font='bold 24px Arial';ids.forEach((id,i)=>ctx.fillText(id,(i+.5)*w/ids.length,40));
+  })});
+  function tag(x,y,z,i,r=2.35){
+    C(x,y,z,r,15,ivory,'y');
+    if(i<0 || i>=ids.length) return;
+    const label=face(x,y,z+r+.08,8,3.7,null,letters);
+    label.rotation.z=-Math.PI/2;
+    const uv=label.geometry.attributes.uv;
+    for(let j=0;j<4;j++)uv.setX(j,(i+uv.getX(j))/ids.length);
+  }
+  // 导线按各自入口落在有开口的线槽里。线槽盖后不虚构接线关系。
+  const slot=x=>46+Math.round((x-46)/22)*22;
+  function lead(x,y,z,dir,key,endX,endY,id,bend=0,r=1.38,depth=30){
+    const q=slot(endX), sy=y+dir*(id==null?8:16);
+    const mid=(sy+endY)/2;
+    cable(key,r,[[x,y,z],[x,sy,z],[x*.63+q*.37+bend,mid,(z+depth)/2+7],[q,endY-dir*4,depth],[q,endY+dir*6,depth]]);
+    if(id!=null)tag(x,y+dir*7.6,z,id,r+.85);
+  }
+  const backing=makeCanvasTex(1024,768,(c,w,h)=>{
+    const rand=rng(83);
+    const bg=c.createLinearGradient(0,0,w,h);
+    bg.addColorStop(0,'#77736c');bg.addColorStop(.48,'#d0cec8');bg.addColorStop(1,'#a6a399');
+    c.fillStyle=bg;c.fillRect(0,0,w,h);
+    for(let i=0;i<65000;i++){c.fillStyle=rand()>.5?'#ffffff17':'#00000015';c.fillRect(rand()*w,rand()*h,1.6,1.5);}
+    c.scale(w/700,h/520);
+    c.shadowColor='rgba(17,13,11,.78)';c.shadowBlur=24;c.shadowOffsetY=8;c.fillStyle='#514f4a';
+    for(const area of [[0,0,700,42],[0,221,700,43],[0,460,700,52],[0,0,35,520],[661,0,39,520],
+      [35,86,276,103],[313,113,248,42],[84,297,77,137],[200,302,215,135],[420,321,183,62]])c.fillRect(...area);
+  });
+  backing.image.getContext("2d").setTransform(1024/700,0,0,768/520,0,0);
+  B(350,260,-5,700,520,9,steel);
+  face(350,260,0,700,520,null,new MeshStandardMaterial({map:backing,roughness:.57,metalness:.18}));
+  // 正面是连续盖板，开槽梳齿在上下侧壁和左右侧壁。
+  for(const cy of [22,243,485]){
+    Rb(350,cy,67,630,44,4,1.6,cream);
+    B(350,cy,3,630,43,5,grey);
+    for(const side of [-21,21]){
+      for(let i=0;i<28;i++)B(57+i*22,cy+side,34,12,2,62,cream);
+      B(350,cy+side,62,630,2,6,cream);
+      B(350,cy+side,7,630,2,5,cream);
+    }
+    for(let n=0;n<4;n++)B(350,cy+8-n*5,26+n*7,620,4,4,wireMats[['T','B','B','N'][n]]);
+  }
+  for(const x of [18,682]){
+    B(x,254,67,36,508,5,cream);
+    for(const side of [-17,17]){
+      for(let i=0;i<24;i++)B(x+side,10+i*21,34,2,12,61,cream);
+      B(x+side,254,62,2,508,6,cream);
+    }
+    for(let n=0;n<4;n++)B(x+n*3-5,254,20+n*8,5,500,6,wireMats[['N','L','B','G'][n]]);
+  }
+  for(const y of [134,352]){
+    B(342,y,6,602,32,6,zinc);
+    for(const dy of [-15,15])B(342,y+dy,12,602,3,9,zinc);
+    for(let x=55;x<644;x+=17) B(x,y,9.1,10,4,1,grey);
+    screw(613,y,10,4);
+  }
+  // 上排：断路器组、四通道数显表、分线块与双排端子。
+  for(let i=0;i<8;i++){
+    const x=47+i*25;
+    B(x,130,38,24.6,101,57,ivory);
+    B(x,130,73,24.6,63,19,ivory);
+    const u=10+i*99.4;
+    face(x,89,66.65,24.6,19,[u,10,99,69]);
+    face(x,130,82.65,24.6,63,[u,79,99,223]);
+    face(x,171,66.65,24.6,19,[u,302,99,70]);
+    if(i<7){
+      Rb(x,141,85,14,14,6,1.6,blue);
+      B(x,135,90,24.8,6,6,blue);
+    }
+    if(i>0 && i<7){
+      const row=i-1;
+      lead(x,79,48,-1,row%2?'L':'N',x-8,44,[0,1,2,3,2,3][row],-3,2.0);
+      lead(x-5,181,47,1,['N','L','B','L','N','L'][row],x-4,221,-1,2,1.9);
+    }
+  }
+  B(215,190,49,60,19,34,ivory);
+  for(const x of [226,238])lead(x,199,48,1,x===226?'B':'T',236,221,4,-2);
+  cable('Y',1.8,[[111,216,32],[112,215,57],[113,223,70],[115,232,73]]);
+  Rb(280,132,54,68,122,89,4,dark);
+  face(280,132,98.65,65,117,[824,12,334,500]);
+  B(319,125,58,10,81,54,black);
+  face(319,116,85.25,9,38,[1221,651,126,232]);
+  const redGlow=makeCanvasTex(128,128,(ctx)=>{
+    const halo=ctx.createRadialGradient(64,64,3,64,64,64);
+    halo.addColorStop(0,'rgba(255,48,21,.5)');halo.addColorStop(1,'rgba(255,24,5,0)');
+    ctx.fillStyle=halo;ctx.fillRect(0,0,128,128);
+  });
+  face(276,104,100,78,54,null,new MeshBasicMaterial({map:redGlow,blending:LIB.AdditiveBlending,transparent:true,depthWrite:false}));
+  for(const x of [284,299])lead(x,71,69,-1,'N',x+5,44,null,-2,1.9);
+  for(let i=0;i<4;i++){
+    const x=262+i*2;
+    cable(i%2?'B':'T',1.38,[[x,164,99],[x,184,103],[x-5,196,100],[x-13,212,63],[244+i*2,225,36]]);
+  }
+  B(260,195,101,14,3,6,black);
+  cable('N',2.2,[[306,104,99],[315,114,105],[322,172,96],[316,191,70],[290,205,49],[288,227,34]]);
+  lead(310,191,55,1,'N',310,221,null,-3,2.1);
+  B(362,134,34,74,53,46,ivory);face(362,134,57.1,74,53,[837,533,369,200]);
+  for(let i=0;i<14;i++){
+    const x=329+i*5;
+    lead(x,160,44,1,i<7?'T':'B',x-[6,9,16,19,18,12,5,17,4,9,13,17,8,5][i],221,-1,[-5,-1,3,-4][i%4],1.42,22+7*(i%4));
+  }
+  for(let i=0;i<24;i++){
+    const x=403+i*7.2;
+    B(x,134,31,7.05,42,40,plastic);
+    face(x,134,51.2,7.08,42,[8+i*25,393,25,106]);
+    if(i<19)lead(x,113,38,-1,i<4?'T':i===16?'W':i===17?'Y':i===18?'B':i%3?'N':'T',x+(i<5?-11:i>15?16:0),44,-1,(i%5-2)*3,1.12,16+i%4*8);
+    if(i<20)lead(x,155,39,1,'B',x-[8,14,13,18,24,20,23,15,19,27,24,27,29,24,31,36,35,30,35,32][i],221,-1,[5,1,7,-2,1,-4,-3,0][i%8],1.45,15+i%5*9);
+  }
+
+  // 下排：V20、导轨电源、工业交换机、S7-1200 G2、继电器。
+  function vents(x,y,z,n,m){
+    for(let i=0;i<n;i++)for(let j=0;j<m;j++)B(x+i*6,y,z+j*7,4,.55,5,black);
+  }
+  const vfdStart=g.children.length;
+  Rb(123,360,68,86,143,115,2,dark);
+  B(123,366,137,84,117,27,dark);
+  face(123,366,150.6,83,116,[517,532,298,442]);
+  vents(99,288,55,10,10);
+  B(123,302,111,52,19,31,black);
+  for(const x of [114,128])C(x,301,127,4,2,black);
+  for(const device of g.children.slice(vfdStart)){device.position.x+=19;device.position.y+=10;}
+  for(const x of [133,147])cable("W",2.4,[[x,284,98],[x,274,89],[x,264,55],[x,251,36]]);
+  for(let i=0;i<4;i++){
+    const x=[143,152,168,176][i];
+    lead(x,410,144,1,i%2?'B':'T',x-7,463,[-1,5,-1,5][i],i-3,1.76,32+i*7);
+  }
+  B(225,363,82,48,132,144,steel);
+  vents(208,297,61,7,10);
+  face(225,363,154.25,48,132,[1177,10,186,496]);
+  cable('B',1.48,[[220,297,138],[225,286,92],[224,275,61],[213,270,55],[199,275,60],[201,282,64],[213,278,61],[219,260,34]]);
+  for(let i=0;i<4;i++){
+    const x=210+i*10;
+    if(i!==1)lead(x,298,139,-1,i<2?'B':'T',x+(i<2?-25:19),265,i<2?5:6,i<2?-5:4,1.7);
+    if(i<3)lead(x+6,429,141,1,i===0?'G':i===1?'B':'T',x,463,null,1,1.7);
+  }
+  tag(220,291,135,5);
+  B(272,361,76,44,139,130,steel);
+  B(272,361,141,40,136,4,ivory);B(272,361,144,34,132,2,dark);
+  face(272,305,145.2,31,18,[1221,531,154,94]);
+  B(268,288,58,19,10,20,green);
+  for(let i=0;i<7;i++){
+    const y=318+i*16;
+    B(269,y,146,18,13,3,steel);B(269,y,148,15,10,2,black);
+    B(282,y-3,146,2,2,1,i<3?MAT.greenBtn:grey);
+    if([0,1,2,6].includes(i)){
+      B(269,y,155,13,10,15,i===0?plastic:black);
+      B(269,y,166,10,8,10,i===0?grey:black);
+    }
+  }
+  B(354,360,75,119,131,130,plastic);
+  for(const [x,w,u,a] of [[338,86,9,361],[397,31,370,128]]){
+    for(const [y,h,v,b] of [[314,37,532,131],[362,57,663,209],[408,34,872,132]]){
+      Rb(x,y,142,w,h,8,1.1,plastic);
+      face(x,y,146.12,w-.35,h-.4,[u,v,a,b]);
+    }
+  }
+  B(358,295,93,108,9,66,dark);vents(313,290,68,16,7);
+  B(310,286,104,17,10,21,green);
+  cable('G',3.8,[[310,283,103],[311,273,96],[317,264,55],[320,251,36]]);
+  for(let i=0;i<10;i++){
+    const x=343+4*i;
+    cable(i===7?'T':'B',1.65,[[x,296,118],[x+1,287,123],[x-4,272,86],[x-8,262,52],[x-13,249,35]]);
+  }
+  for(let i=0;i<4;i++)lead(388+i*5,294,97,-1,i%2?'N':'L',375+i*6,265,-1,-2,1.92);
+  for(let i=0;i<9;i++)lead(312+i*10,429,92,1,i%2?'T':'B',310+i*10,463,null,4);
+  // 实拍中九只透明继电器共用一排黑色底座。
+  for(let i=0;i<9;i++){
+    const x=428+i*22;
+    B(x,353,33,21.7,79,46,black);
+    B(x,347,65,20.8,42,25,dark);
+    for(const dir of [-1,1]){
+      B(x,354+dir*31,57,20,16,7,dark);
+      for(const dx of [-5,5])screw(x+dx,354+dir*31,61);
+    }
+    Rb(x,354,92,21.4,36,36,1.5,glass);
+    B(x,336,92,15,1.3,27,plastic);
+    face(x,354,110.25,20,31,[1377,9,144,106]);
+    lead(x+3,320,57,-1,'T',x+[4,5,7,11,16,14,19,13,-7][i],265,-1,[-3,-1,2,1,-2,0,-2,3,-2][i],1.4);
+    for(let k=0;k<4;k++){
+      const xx=x-7+k*4.6;
+      lead(xx,386,59,1,k===1?'B':k===3?'S':'T',xx-[[8,23,10],[13,16,6],[12,28,6],[4,27,9],[11,20,16],[13,26,9],[13,25,-5],[16,25,15],[5,14,9]][i][k%3],463,-1,[-4,2,7,-5,0,6,4,-3,-2][(i+k*2)%9],1.39,15+k*11);
+    }
+  }
+  // 柜底明线。坐标根据 65/66 号全景和 80/81 号近景逐段核对。
+  cable('G',4,[[269,414,171],[269,454,183],[255,480,161],[244,482,113],[244,466,58],[244,447,26]]);
+  cable('G',4.2,[[269,334,171],[271,356,190],[283,459,211],[266,532,235],[215,574,240],[43,577,180],[-187,577,115],[-264,499,61],[-254,257,30]]);
+  cable('G',4.3,[[269,350,171],[269,372,195],[273,481,233],[249,568,280],[124,577,275],[30,577,228],[209,577,202],[581,577,140],[770,541,95],[807,242,75],[801,-33,45]]);
+  cable('S',3.4,[[269,318,171],[274,342,204],[298,468,242],[289,548,286],[250,576,324],[95,574,308],[-48,547,240],[-180,358,65],[-276,317,43],[-442,283,54],[-548,279,145]]);
+  for(let i=0;i<8;i++){
+    const x=-5-i*5;
+    cable(['L','N','G','N'][i%4],2.25,[[-272,529,130],[-150,575,102+i*5],[x-22,578,50+i*5],[x,529,46],[x-9,407,24+i*6],[x+6,240,25+i*5],[x,34,27],[x+36,-14,24],[-143,-19,50+i*7],[-379,-19,60+i*9],[-638,-23,70+i*9],[-800,-38,72+i*8]]);
+  }
+  // 左柜控制箱（65、76、77 号）：顶面插头、端子块和弯曲电缆。
+  const caseMetal=paint(0xa4a6aa,.39,.54);
+  Rb(-648,404,242,665,352,206,4,caseMetal);
+  for(const x of [-970,-326])for(const y of [239,410,569])screw(x,y,345.5,4);
+  B(-720,224,276,165,8,107,steel);
+  Rb(-725,188,259,95,69,67,7,steel);
+  B(-725,215,259,108,12,81,caseMetal);
+  C(-664,180,257,20,30,zinc,'x');C(-775,206,311,12,44,zinc,'y');
+  Rb(-851,211,270,47,35,29,3,zinc);
+  B(-886,214,320,91,28,21,green);
+  for(let i=0;i<12;i++){
+    B(-926+i*7.2,199,322,5,5,9,MAT.amber);
+    cable('B',1.4,[[-925+i*7,199,315],[-931+i*7,190-i%3*3,303],[-934+i*7,205,292],[-930+i*7,224,287]]);
+  }
+  B(-356,224,304,52,9,63,black);B(-356,218,320,23,6,15,MAT.estopRed);
+  Rb(-356,201,290,23,39,21,3,black);
+  cable('N',5,[[-356,185,290],[-348,131,279],[-318,118,245],[-290,153,221],[-268,325,254],[-199,572,321],[-59,573,301],[-88,557,193],[-233,524,105],[-260,115,56]]);
+  cable('S',16,[[-653,180,257],[-586,181,250],[-499,234,179],[-379,344,100],[-283,497,100],[-215,551,141],[-264,563,210],[-320,507,214]]);
+  cable('N',6,[[-775,184,311],[-731,118,309],[-613,119,272],[-478,229,166],[-405,449,100],[-392,565,169],[-235,568,220],[-148,572,275],[-205,574,363],[-352,573,259],[-391,523,184]]);
+  cable('L',8,[[-851,197,270],[-850,145,234],[-761,125,198],[-621,166,141],[-442,368,120],[-239,420,155],[-284,557,213],[-157,570,203],[-214,498,148],[-317,518,173]]);
+  const tags=makeCanvasTex(768,384,(c)=>{
+    c.fillStyle='#e9e9e7';c.fillRect(0,0,768,384);
+    c.fillStyle='#222';c.font='bold 27px Arial';c.fillText('DRIVE SYSTEM  2B',22,44);
+    c.fillStyle='#ae1c19';c.font='900 42px Arial';c.fillText('ABB',640,48);
+    for(let i=0;i<3;i++){
+      c.fillStyle=i===0?'#ecc154':'#c2c3c3';c.fillRect(14+i*249,78,236,48);
+      c.fillStyle='#202127';c.font='bold 21px Arial';c.fillText(['WARNING','CAUTION','TYPE A'][i],42+i*249,111);
+      for(let j=0;j<15;j++)c.fillRect(18+i*249,142+j*14,180+(j*23%44),3);
+    }
+  });
+  face(-749,513,345.5,386,105,null,new MeshBasicMaterial({map:tags})).rotation.z=Math.PI;
+  face(-892,397,345.8,115,100,null,new MeshBasicMaterial({map:tags})).rotation.z=Math.PI;
+  const ce=makeCanvasTex(128,64,(c)=>{c.fillStyle='#eee';c.fillRect(0,0,128,64);c.fillStyle='#15171a';c.font='bold 58px Arial';c.fillText('CE',19,53);});
+  face(-911,303,345.8,78,39,null,new MeshBasicMaterial({map:ce})).rotation.z=Math.PI;
+}
 }
 // ---------- 机器人安装垫块 ----------
 {
@@ -2146,6 +2006,11 @@ world.add(robot);
   // 夹爪本体
   rbox(j6, 0.15, 0.048, 0.07, 0.01, MAT.dark, 0, 0.028, 0);
   box(j6, 0.128, 0.006, 0.022, MAT.steel, 0, 0.006, 0);
+  // 实拍可见的腕端双气管，固定于法兰接头。
+  for(const side of [-1,1]){
+    tube(j6,[[side*.036,.034,-.054],[side*.045,.026,-.082],[side*.024,-.008,-.108],
+      [side*.012,-.074,-.095],[side*.009,-.084,-.044]],.0044,MAT.blueFitting,24,8);
+  }
   // 两个蓝色气动快插接头
   cyl(j6, 0.008, 0.008, 0.02, MAT.blueFitting, 0.036, 0.034, -0.044, { axis: 'z', seg: 14 });
   cyl(j6, 0.008, 0.008, 0.02, MAT.blueFitting, -0.036, 0.034, -0.044, { axis: 'z', seg: 14 });
@@ -2572,6 +2437,85 @@ const partMat = MAT.blockMetal;
 /* =====================================================================
    6. 工艺流程状态机
    ===================================================================== */
+// 实拍 b63cc0f4…，51.803 s。单机位只提供画面与时间，点位为模型坐标，非控制器程序。
+const film = {
+  enabled: params.get('program') !== 'sort', duration:51.803, moving:false,
+  chapters:[[0,'料台上方'],[1.9,'九宫格上方'],[4.3,'抬升退回'],[8.1,'转向中间工位'],
+    [15.5,'移向带端'],[19.2,'带端停留'],[23.5,'返回滑台'],[30.2,'第二次到带端'],
+    [37.9,'返回滑台'],[44.6,'第三次到带端']],
+};
+// 以画面中夹爪相对于导板、滑台和九宫格的位置为锚点。只演示空爪。
+const recordedPath=[
+  [0,.726,1.05,-.122],[1.05,.663,.988,-.06],[2.25,.487,.952,.092],
+  [3.25,.442,.904,.111],[4.2,.442,.904,.111],[5.25,.474,.984,.09],
+  [6.7,.55,1.087,.01],[8.1,.58,1.14,-.035],[10.5,.411,1.124,.206],
+  [12.8,.138,1.086,.39],[14.6,-.135,1.018,.331],[15.5,-.189,1.004,.305],
+  [16.9,-.373,.996,.248],[18.05,-.433,.979,.247],[19.3,-.44,.912,.274],
+  [20.7,-.44,.911,.321],[23.35,-.44,.911,.321],
+  [24.2,-.415,.986,.313],[25.65,-.199,1.005,.301],[26.65,-.16,.916,.31],
+  [29.05,-.16,.916,.31],[30.35,-.175,1.004,.31],[31.65,-.321,.99,.302],
+  [33.25,-.44,.914,.291],[34.75,-.44,.911,.321],[37.8,-.44,.911,.321],
+  [38.85,-.403,.995,.316],[40.15,-.19,1.003,.30],[41.1,-.16,.916,.31],
+  [43.3,-.16,.916,.31],[44.55,-.171,.999,.31],[45.85,-.342,1.0,.304],
+  [47.6,-.44,.912,.291],[49.0,-.44,.911,.321],[51.803,-.44,.911,.321]
+];
+function sampleFilm(time){
+  const k=recordedPath.findIndex(p=>p[0]>time);
+  const i=k<0?recordedPath.length-2:Math.max(0,k-1);
+  const a=recordedPath[i],b=recordedPath[i+1];
+  const d=b[0]-a[0],u=MathUtils.clamp((time-a[0])/d,0,1);
+  // 单调三次插值，保持停留区间不漂移，避免在低点下冲。
+  function slope(j,axis){
+    const p=recordedPath[j-1],q=recordedPath[j],r=recordedPath[j+1];
+    if(!p||!r)return 0;
+    const l=(q[axis]-p[axis])/(q[0]-p[0]),h=(r[axis]-q[axis])/(r[0]-q[0]);
+    return l*h>0?2*l*h/(l+h):0;
+  }
+  const pos=[1,2,3].map(j=>lerp(a[j],b[j],u*u*(3-2*u))+
+    d*u*(1-u)*((1-u)*slope(i,j)-u*slope(i+1,j)));
+  film.moving=a.some((n,j)=>j>0&&n!==b[j]);
+  setJointAngles(solveIK(...pos));
+  const step=film.chapters.filter(p=>time>=p[0]).length-1;
+  if(M.step!==step || Math.floor(time*10)!==Math.floor(M.runtime*10))uiDirty=true;
+  M.step=step; M.runtime=time; M.gripper=0; M.beltOn=false;
+}
+function advanceFilm(dt){
+  if(!M.running||M.mode!=='auto')return;
+  const end=M.single?(recordedPath.find(p=>p[0]>M.runtime+1e-7)?.[0]??film.duration):film.duration;
+  const next=M.runtime+dt*M.speed;
+  const time=next>=end-1e-8 ? end : next;
+  sampleFilm(time);
+  if(time>=end){M.running=false;uiDirty=true;}
+}
+function setProgram(video){
+  if(film.enabled===video)return;
+  if(M.estop||M.running||M.push||M.part||M.placed.length||M.tween||M.mode==='manual'){
+    showToast('请先复位并等待回零，再切换程序');return;
+  }
+  film.enabled=video;
+  resetAll(true);
+  syncUI(true);
+}
+function syncProgram(){
+  if(uiCache.program!==film.enabled){
+    uiCache.program=film.enabled;
+    $('programVideo').classList.toggle('on',film.enabled);
+    $('programSort').classList.toggle('on',!film.enabled);
+    $('feedSec').hidden=film.enabled;
+    $('filmTools').hidden=!film.enabled;
+    stepItems.forEach((row,i)=>{
+      row.children[1].textContent=film.enabled?film.chapters[i][1]:STEP_NAMES[i];
+      row.children[2].textContent=film.enabled?film.chapters[i][0].toFixed(1)+' s':STEP_TAGS[i];
+    });
+  }
+  if(film.enabled){
+    if(+$('videoTime').value!==M.runtime)$('videoTime').value=M.runtime;
+    $('videoTime').disabled=M.estop||M.mode==='manual'||!!M.tween;
+    setText($('filmLabel'),M.runtime.toFixed(1)+' / 51.8 s','filmClock');
+  }
+}
+
+
 const STEP_NAMES = [
   '待机', '传送带送料', '到位感应停带', '移至抓取点', '手爪闭合抓取',
   '抬起工件', '移至工件台上方', '下降放置', '手爪张开', '回原点',
@@ -2679,7 +2623,8 @@ function beginPush(type, source) {
   uiDirty = true;
   return true;
 }
-function onAddBlock(type) {
+function onAddBlock(type) {
+  if(film.enabled)return;
   if (M.estop) { showToast('急停中 — 请先复位'); return; }
   M.selType = type;
   if (addBlock(type, true)) {
@@ -2689,7 +2634,8 @@ function onAddBlock(type) {
   uiDirty = true;
   syncUI();
 }
-function onPush() {
+function onPush() {
+  if(film.enabled)return;
   if (M.estop) { showToast('急停中 — 请先复位'); return; }
   const type = M.selType;
   if (beginPush(type, 'manual')) showToast('推料：推出' + TYPE_CN[type] + '料块');
@@ -2845,7 +2791,8 @@ function advanceStep() {
   uiDirty = true;
 }
 
-function updateMachine(dtReal) {
+function updateMachine(dtReal) {
+  if(film.enabled && !M.estop && !M.tween){ advanceFilm(dtReal);return; }
   if (M.estop) { M.beltOn = false; return; }
 
   // 复位 / 手动切回自动时的平滑回零
@@ -2941,7 +2888,8 @@ function updateMachine(dtReal) {
 function sensorTriggered() {
   return !!(M.part && M.part.state === 'belt' && M.part.z >= CV.pickZ - 0.004);
 }
-function robotIsMoving() {
+function robotIsMoving() {
+  if(film.enabled)return M.running && film.moving && !M.estop;
   if (M.estop) return false;
   if (M.tween) return true;
   return M.mode === 'auto' && M.running && !!M.motion;
@@ -2972,7 +2920,9 @@ function resetAll(quiet = false) {
   M.gripper = 0;
   applyGripper();
   enterStep(0);
-  if (!poseNear(from, HOME_POSE, 0.05)) {
+  M.tween=null;
+  if (film.enabled) sampleFilm(0);
+  else if (!poseNear(from, HOME_POSE, 0.05)) {
     M.tween = { from, to: HOME_POSE.slice(), t: 0, dur: CONFIG.timings.resetHome, gripFrom };
   } else {
     setJointAngles(HOME_POSE.slice());
@@ -3010,6 +2960,7 @@ function setMode(mode) {
   } else {
     // 手动 → 自动
     M.mode = 'auto';
+    if(film.enabled && M.manualDirty){resetAll(true);syncUI(true);return;}
     if (M.manualDirty) {
       // 手动动过关节：清掉当前循环，平滑回原点后从待机重新开始
       clearLoosePart();
@@ -3039,7 +2990,11 @@ function onStart() {
   if (M.mode === 'manual') { showToast('手动模式下请先切换到自动模式'); return; }
   if (M.tween) { showToast('机器人正在回零，请稍候…'); return; }
   if (M.running) return;
-  if (!M.started) {
+  if(film.enabled){
+    if(M.runtime>=film.duration)sampleFilm(0);
+    M.running=M.started=true;uiDirty=true;return;
+  }
+  if (!M.started) {
     M.started = true;
     if (M.single && M.step === 0) { enterStep(1); }
     else { enterStep(M.step); }
@@ -3055,7 +3010,8 @@ function onPause() {
   if (M.running) {
     M.running = false;
     showToast('已暂停 — 点击“启动”继续');
-  } else if (M.started) {
+  } else if (M.started) {
+    if(film.enabled && M.runtime>=film.duration) sampleFilm(0);
     M.running = true;
     showToast('继续运行');
   }
@@ -3131,7 +3087,7 @@ function drawHMI() {
   card(14, 266, 376, 66);
   label('当前步序', 28, 284);
   g.fillStyle = '#d6e7ff'; g.font = '700 23px "Microsoft YaHei", Arial, sans-serif'; g.textBaseline = 'middle';
-  g.fillText(String(M.step + 1).padStart(2, '0') + ' · ' + STEP_NAMES[M.step], 28, 310);
+  g.fillText(String(M.step + 1).padStart(2, '0') + ' · ' + (film.enabled?film.chapters[M.step][1]:STEP_NAMES[M.step]), 28, 310);
   // 速度 / 模式 / 单步
   card(14, 342, 376, 52);
   g.fillStyle = '#9cb2c8'; g.font = '600 17px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
@@ -3268,7 +3224,8 @@ function setClass(el, cls, on, key) {
   if (uiCache[k] !== on) { uiCache[k] = on; el.classList.toggle(cls, on); }
 }
 
-function syncUI(force = false) {
+function syncUI(force = false) {
+  syncProgram();
   if (force) uiDirty = true;
 
   // 状态标签
@@ -3512,6 +3469,17 @@ canvas.addEventListener('pointerup', (ev) => hmiPointerEnd(ev, true), { capture:
 canvas.addEventListener('pointercancel', (ev) => hmiPointerEnd(ev, false), { capture: true });
 canvas.addEventListener('pointerleave', () => { if (HMI.hover) { HMI.hover = null; uiDirty = true; } });
 
+$('programVideo').onclick=()=>setProgram(true);
+$('programSort').onclick=()=>setProgram(false);
+$('videoTime').oninput=e=>{
+  if(!film.enabled||M.estop||M.mode!=='auto')return;
+  M.running=false;M.started=true;sampleFilm(+e.target.value);syncUI(true);
+};
+$('filmView').onclick=()=>{
+  controls.target.set(-.015,1.045,.025);
+  camera.position.set(-1.98,1.8,1.75);camera.fov=fitFov(camera.aspect,36);
+  camera.updateProjectionMatrix();controls.update();
+};
 // 按钮事件
 $('btnStart').addEventListener('click', onStart);
 $('btnPause').addEventListener('click', onPause);
@@ -3597,7 +3565,7 @@ resetAll(true);           // 静默复位：阶段进到“待机”，计数 / 
 syncSlidersFromAngles();
 syncUI(true);
 window.__app = {
-  CONFIG, M, POCKETS, HOME_POSE, PICK_POSE, PICK_ABOVE_POSE, FEEDER, TYPES, TYPE_CN, DOORS, toggleDoors,
+  inspectBay, film, setProgram, CONFIG, M, POCKETS, HOME_POSE, PICK_POSE, PICK_ABOVE_POSE, FEEDER, TYPES, TYPE_CN, DOORS, toggleDoors,
   solveIK, setJointAngles, resetAll, setMode, onStart, onPause, onStop, toggleEstop, triggerHMI, HMI, pickHMI,
   onAddBlock, onPush, beginPush, camera, controls, scene, renderer, RJ, composer, keyLight, composerTarget, setQuality,
   // 调试 / 自动化测试用：按固定步长推进仿真并立刻渲染一帧
