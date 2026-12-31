@@ -16,7 +16,7 @@ const pt = await page.evaluate(() => {
   const cam = __app.camera; cam.updateMatrixWorld(); cam.updateProjectionMatrix();
   const scr = __app.HMI.screen; scr.updateWorldMatrix(true, false);
   const u = 525 / 660, v = 1 - 116 / 440;
-  const p = scr.position.clone(); p.set((u - 0.5) * 0.278, (v - 0.5) * 0.185, 0); // 屏幕网格局部坐标
+  const p = scr.position.clone(); p.set((u - 0.5) * scr.geometry.parameters.width, (v - 0.5) * scr.geometry.parameters.height, 0); // 屏幕网格局部坐标
   const w = p.clone().applyMatrix4(scr.matrixWorld);
   const ndc = w.clone().project(cam);
   const r = __app.renderer.domElement.getBoundingClientRect();
