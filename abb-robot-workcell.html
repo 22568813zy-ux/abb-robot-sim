@@ -5121,9 +5121,12 @@ const CONFIG = {
 
   workpiece: { radius: 0.028, height: 0.044 },  // 圆形料块半径 28mm；三种料块高度均 44mm
 
+  // 视觉工位与推料台共用皮带的坐标系，+Z 指向抓取端。
+  vision: {postX:-.676, z:.024, armY:1.50, ringY:1.394},
+
   feeder: {                       // 三筒上料 + 推料气缸（传送带左侧，向 +X 推到皮带中心线）
-    x: -0.652,                    // 料筒 / 活塞杆中心线 X
-    zs: { round: -0.34, square: -0.20, hex: -0.06 }, // 圆 / 方 / 六边形 三个工位的 Z
+    x: -0.568,                    // 料筒 / 活塞杆中心线 X
+    zs: { round: -0.376, square: -0.260, hex: -0.144 }, // 圆 / 方 / 六边形 三个工位的 Z
     deckTop: 0.895,               // 推料台面板顶面高度
     max: 5,                       // 每个料筒最多叠 5 块
     extend: 0.45, hold: 0.05, retract: 0.4, drop: 0.24, addDrop: 0.38,
@@ -6335,7 +6338,8 @@ function toggleDoors(which) {
     if (surfacePoint.y > ${(TY - .0001).toFixed(5)}) {
       float shade = .78*footprint(vec2(0.),vec2(.147),.073)
         +.73*footprint(vec2(-.44,0.),vec2(.156,.493),.074)
-        +.62*footprint(vec2(-.81,-.20),vec2(.205,.215),.075)
+        +.62*footprint(vec2(-.717,-.260),vec2(.12,.19),.062)
+        +.54*footprint(vec2(-.676,.024),vec2(.041,.054),.038)
         +.64*footprint(vec2(.44,.10),vec2(.19),.081)
         +.63*footprint(vec2(.86,-.20),vec2(.15,.17),.07)
         +.61*footprint(vec2(.843,.36),vec2(.19,.15),.054)
@@ -6789,15 +6793,18 @@ let sensorLedMat = null;
   const cx = CV.x, half = CV.halfLen;
   // 支腿
   for (const sx of [-0.13, 0.13]) for (const sz of [-half + 0.08, half - 0.08]) {
-    addExtrusion(g, 0.075, cx + sx, TABLE_Y + 0.0375, sz, 'y', 0.04);
+    addExtrusion(g, 0.075, cx + sx, TABLE_Y + 0.0375, sz, 'y', 0.02);
   }
   // 侧梁（40×40 型材，顶 0.875）
-  addExtrusion(g, half * 2, cx - 0.15, 0.855, 0, 'z');
-  addExtrusion(g, half * 2, cx + 0.15, 0.855, 0, 'z');
+  addExtrusion(g, half * 2, cx - 0.15, 0.855, 0, 'z',.02);
+  addExtrusion(g, half * 2, cx + 0.15, 0.855, 0, 'z',.02);
   // 侧梁顶部挡边 + 沉头螺钉
   box(g, 0.018, 0.012, half * 2, MAT.aluBright, cx - 0.15, 0.881, 0);
   box(g, 0.018, 0.012, half * 2, MAT.aluBright, cx + 0.15, 0.881, 0);
-  for (const sz of [-0.35, -0.12, 0.12, 0.35]) for (const sx of [-0.15, 0.15]) addScrew(g, cx + sx, 0.887, sz, 0, 1, 0, 0.75);
+  for (const sz of [-.35,-.12,.12,.35]) for (const sx of [-.15,.15]){
+    if(sx<0 && sz<0)continue; // 过桥板下无外露螺钉
+    addScrew(g,cx+sx,.887,sz,0,1,0,.75);
+  }
   // 两端滚筒（带轴头）
   for (const ez of [-half + 0.035, half - 0.035]) {
     cyl(g, 0.025, 0.025, 0.30, MAT.steel, cx, 0.853, ez, { axis: 'x', seg: 24 });
@@ -6867,51 +6874,64 @@ let sensorLedMat = null;
     ], 0.0023, MAT.redCable, 20, 6);
   }
 
-  // 后上方：视觉相机立柱（铝型材 + 相机 + 镜头 + 环形光源 + 线缆）
-  const postX = -0.66, postZ = -0.44;
-  addExtrusion(g, 0.84, postX, TABLE_Y + 0.42, postZ, 'y', 0.04);
-  box(g, 0.07, 0.01, 0.07, MAT.aluBrushed, postX, TABLE_Y + 0.005, postZ);
-  for (const sp of [[-0.025, -0.025], [0.025, -0.025], [-0.025, 0.025], [0.025, 0.025]]) addScrew(g, postX + sp[0], TABLE_Y + 0.01, postZ + sp[1], 0, 1, 0, 0.7);
-  addExtrusion(g, 0.24, postX + 0.12, 1.56, postZ, 'x', 0.04);
-  box(g, 0.012, 0.046, 0.046, MAT.dark, postX + 0.244, 1.56, postZ);
-  // 相机（白色圆盘形工业相机 + 黑色镜头，垂直向下）
-  const camX = CV.x, camY = 1.50;
-  // 白色圆形相机罩（对应实机照片 8b78 的白色圆盘机身）
-  cyl(g, 0.044, 0.044, 0.044, MAT.white, camX, camY + 0.020, postZ, { seg: 36 });
-  cyl(g, 0.046, 0.046, 0.006, MAT.aluBright, camX, camY - 0.004, postZ, { seg: 36 });
-  for (let i = 0; i < 4; i++) {
-    const a2 = Math.PI / 4 + i * Math.PI / 2;
-    addScrew(g, camX + Math.cos(a2) * 0.036, camY - 0.007, postZ + Math.sin(a2) * 0.036, 0, -1, 0, 0.5);
-  }
-  // 黑色镜头组
-  cyl(g, 0.024, 0.027, 0.020, MAT.black, camX, camY - 0.016, postZ, { seg: 30 });
-  cyl(g, 0.017, 0.019, 0.014, MAT.dark, camX, camY - 0.029, postZ, { seg: 28 });
-  cyl(g, 0.010, 0.010, 0.004, MAT.chrome, camX, camY - 0.036, postZ, { seg: 22 });
-  // 环形光源 + 8 颗 LED（贴在镜头外围）
-  const ring = new Mesh(new TorusGeometry(0.035, 0.0038, 10, 36), MAT.ringLight);
-  ring.rotation.x = Math.PI / 2; ring.position.set(camX, camY - 0.026, postZ); ring.castShadow = true; g.add(ring);
-  for (let i = 0; i < 8; i++) {
-    const a2 = i / 8 * Math.PI * 2;
-    const rl = new Mesh(new SphereGeometry(0.0032, 10, 8), MAT.ringLed);
-    rl.position.set(camX + Math.cos(a2) * 0.031, camY - 0.030, postZ + Math.sin(a2) * 0.031);
-    g.add(rl);
-  }
-  // 相机连接支架（横臂到相机）
-  box(g, 0.05, 0.034, 0.07, MAT.aluBrushed, camX, 1.558, postZ - 0.004);
-  // 绿色线缆：从相机顶部绕到立柱
-  cyl(g, 0.008, 0.010, 0.016, MAT.dark, camX + 0.012, camY + 0.049, postZ, { seg: 14 });
-  tube(g, [
-    [camX + 0.012, camY + 0.056, postZ], [camX - 0.035, camY + 0.115, postZ - 0.005],
-    [postX + 0.135, 1.635, postZ], [postX + 0.05, 1.56, postZ + 0.005], [postX, 1.50, postZ + 0.02],
-  ], 0.006, MAT.greenCable, 32, 8);
-  // 黑色电源线
-  tube(g, [
-    [camX - 0.022, camY + 0.042, postZ + 0.012], [postX + 0.16, 1.61, postZ + 0.02], [postX + 0.03, 1.52, postZ + 0.03], [postX, 1.42, postZ + 0.035],
-  ], 0.0035, MAT.rubber, 24, 6);
-  // 立柱上小接线盒
-  box(g, 0.045, 0.07, 0.028, MAT.dark, postX + 0.01, 1.40, postZ + 0.03);
-
-}
+  // 64、68、88 号实拍。按送料方向先过推料台，再到视觉工位和抓取导板。
+  // 相机视轴取皮带中心，立柱靠近气缸尾部一侧。相对距离由实拍比例估算。
+  const {postX, z: postZ, armY, ringY} = CONFIG.vision;
+  const camX = cx;
+  const footY=TABLE_Y+.008;
+  box(g,.082,.008,.108,MAT.aluBrushed,postX,TABLE_Y+.004,postZ);
+  for(const dx of [-.031,.031])for(const dz of [-.043,.043])
+    addScrew(g,postX+dx,footY,postZ+dz,0,1,0,.78);
+  for(const side of [-1,1]){
+    const z=postZ+side*.021;
+    addExtrusion(g,armY-footY,postX,(armY+footY)/2,z,'y',.020);
+    box(g,.003,armY-footY,.010,MAT.dark,postX-.013,(armY+footY)/2,z);
+    box(g,.010,armY-footY,.002,MAT.dark,postX,(armY+footY)/2,z+side*.013);
+  }
+  // 横臂压在型材顶面，黑色工业相机以竖板侧装，环形光源单独下挂。
+  const edgeX=camX-.033;
+  box(g,edgeX-postX+.024,.014,.082,MAT.aluBrushed,(edgeX+postX-.024)/2,armY+.007,postZ);
+  for(const dz of [-.033,.033])addScrew(g,postX+.011,armY+.014,postZ+dz,0,1,0,.62);
+  box(g,.012,.108,.062,MAT.aluBright,edgeX+.006,armY-.009,postZ);
+  for(const dz of [-.018,.018])for(const dy of [-.016,.029])
+    addScrew(g,edgeX,armY+dy,postZ+dz,-1,0,0,.55);
+  rbox(g,.044,.086,.046,.003,MAT.black,camX,armY+.006,postZ);
+  box(g,.046,.005,.048,MAT.dark,camX,armY+.049,postZ);
+  for(const [r,h,y,material] of [
+    [.022,.009,-.041,MAT.steel],[.023,.025,-.058,MAT.black],
+    [.024,.004,-.070,MAT.aluBright],[.021,.015,-.079,MAT.dark],
+    [.018,.006,-.087,MAT.black],[.012,.002,-.091,MAT.chrome],
+  ])cyl(g,r,r,h,material,camX,armY+y,postZ,{seg:36});
+  const bracketX=camX-.081;
+  box(g,.009,armY-ringY-.012,.040,MAT.alu,bracketX,(armY+ringY+.012)/2,postZ);
+  box(g,.051,.006,.040,MAT.aluBright,bracketX+.021,ringY+.014,postZ);
+  for(const dz of [-.014,.014])addScrew(g,bracketX,armY+.014,postZ+dz,0,1,0,.55);
+  function annulus(inner,outer,y0,y1,mat){
+    const profile=[[inner,y0],[outer,y0],[outer,y1],[inner,y1],[inner,y0]];
+    const rim=new Mesh(new LatheGeometry(profile.map(([x,y])=>new Vector2(x,y)),64),mat);
+    rim.position.set(camX,ringY,postZ);rim.castShadow=rim.receiveShadow=true;g.add(rim);
+  }
+  annulus(.026,.061,-.011,.009,MAT.black);
+  annulus(.026,.060,.009,.012,MAT.aluBright);
+  annulus(.031,.056,-.012,-.011,MAT.whiteMatte);
+  for(const sign of [-1,1]){
+    const dz=sign*.011;
+    const r=sign>0?.005:.0036;
+    cyl(g,.008,.008,.017,MAT.steel,camX,armY+.060,postZ+dz,{seg:12});
+    cyl(g,.007,.008,.024,MAT.black,camX,armY+.079,postZ+dz,{seg:18});
+    const z=postZ+sign*.021;
+    tube(g,[[camX,armY+.09,postZ+dz],[camX-.018,armY+.130,postZ+dz],
+      [camX-.112,armY+.145+sign*.009,z],[postX+.047,armY+.086,z],
+      [postX-.016,armY+.036,z],[postX-.023,armY-.025,z]],
+      r,sign>0?MAT.greenCable:MAT.rubber,28,10);
+    tube(g,[[postX-.023,armY-.025,z],[postX-.023,footY+.04,z],[postX-.029,footY+.007,z]],
+      r,sign>0?MAT.greenCable:MAT.rubber,10,10);
+  }
+  tube(g,[[camX-.048,ringY+.011,postZ+.03],[camX-.061,armY-.023,postZ+.052],
+    [camX-.112,armY+.028,postZ+.046],[postX+.056,armY+.025,postZ+.024],
+    [postX-.003,armY+.013,postZ+.024]],.0026,MAT.rubber,24,6);
+}
+
 // ---------- 推料机构：三筒上料 + 三推料气缸（传送带左侧的抬高铝台面） ----------
 const FEEDER = {
   x: CONFIG.feeder.x,
@@ -6921,10 +6941,10 @@ const FEEDER = {
   slot: H + 0.0003,
   max: CONFIG.feeder.max,
   endX: CV.x,
-  stroke: 0.212,
-  rodLen: 0.292,
-  rodRestX: -0.828,
-  barrelY: 0.908,
+  stroke: CV.x - CONFIG.feeder.x,
+  rodLen: .164,
+  halfWidth: {round:R_PUCK,square:.026,hex:.031*Math.cos(Math.PI/6)},
+  barrelY: CONFIG.feeder.deckTop+.020,
   tubeH: 0.25, tubeW: 0.072, tubeT: 0.004,
   stations: {},
 };
@@ -6938,18 +6958,19 @@ function feederBlockY(x) {
 {
   const fg = new Group(); fg.name = 'feeder'; world.add(fg);
   const DECK_Y = FEEDER.deckTop;                                   // 0.895
-  const DECK_X0 = -1.005, DECK_X1 = -0.612, DECK_Z0 = -0.40, DECK_Z1 = 0.02;
+  const DECK_X0 = FEEDER.x-.255, DECK_X1 = FEEDER.x-.044;
+  const DECK_Z0 = FEEDER.zs.round-.063, DECK_Z1 = FEEDER.zs.hex+.063;
   const dW = DECK_X1 - DECK_X0, dD = DECK_Z1 - DECK_Z0;
   const dCx = (DECK_X0 + DECK_X1) / 2, dCz = (DECK_Z0 + DECK_Z1) / 2;
   // 抬高的拉丝铝台面板（厚度 0.012，顶面 0.895）
   const deck = box(fg, dW, 0.012, dD, MAT.aluBrushed, dCx, DECK_Y - 0.006, dCz);
-  for (const bx of [DECK_X0 + 0.03, DECK_X1 - 0.035]) for (const bz of [DECK_Z0 + 0.03, dCz - 0.04, DECK_Z1 - 0.03]) {
+  for (const bx of [DECK_X0+.024, DECK_X1-.024]) for (const bz of [DECK_Z0+.024, DECK_Z1-.024]) {
     addScrew(fg, bx, DECK_Y, bz, 0, 1, 0, 0.7);
   }
-  // 40×40 铝型材支腿（从原台面 0.76 升到台面板底 0.883）
+  // 型材截面参数为半宽。推料台支腿与上方安装孔对齐。
   const legH = 0.883 - TABLE_Y;
-  for (const lx of [-0.975, -0.645]) for (const lz of [-0.375, -0.005]) {
-    const leg = addExtrusion(fg, legH, lx, TABLE_Y + legH / 2, lz, 'y', 0.04);
+  for (const lx of [DECK_X0+.024, DECK_X1-.024]) for (const lz of [DECK_Z0+.024, DECK_Z1-.024]) {
+    addExtrusion(fg,legH,lx,TABLE_Y+legH/2,lz,'y',.016);
     for (const fx of [-0.014, 0.014]) cyl(fg, 0.004, 0.004, 0.006, MAT.steel, lx + fx, TABLE_Y + 0.003, lz + 0.015, { seg: 10 });
   }
 
@@ -6959,11 +6980,11 @@ function feederBlockY(x) {
     FEEDER.stations[type] = { type, z: zi, rod: null };
 
     // ---- 滑槽：过桥板（跨过皮带侧梁）+ 下坡板 ----
-    const bridge = box(fg, 0.092, 0.008, 0.066, MAT.aluBrushed, -0.590, DECK_Y - 0.004, zi);
+    const bridge = box(fg, 0.068, 0.008, 0.112, MAT.aluBrushed, -0.578, DECK_Y - 0.004, zi);
     const ramp = box(fg, 0.064, 0.004, 0.066, MAT.aluBrushed, -0.515, 0.8838, zi, 0, 0, -0.275);
     // 两侧导向条（限制料块沿 X 直线滑出）
     for (const sz of [-1, 1]) {
-      const rail = box(fg, 0.165, 0.010, 0.006, MAT.aluBright, -0.6315, DECK_Y + 0.005, zi + sz * 0.035);
+      const rail = box(fg, 0.071, 0.010, 0.006, MAT.aluBright, FEEDER.x-.012, DECK_Y + 0.005, zi + sz * 0.035);
     }
 
     // ---- 透明料筒（-X 进推杆，+X 出料；底部留出推料口） ----
@@ -7006,46 +7027,56 @@ function feederBlockY(x) {
     }
     // 料筒底座固定条（±Z 两侧，带螺钉）
     for (const sz of [-1, 1]) {
-      const foot = box(sg, 0.105, 0.008, 0.016, MAT.alu, 0, tubeBase + 0.004, sz * (HX + 0.012));
-      for (const fx of [-0.036, 0.036]) addScrew(sg, fx, tubeBase + 0.008, sz * (HX + 0.012), 0, 1, 0, 0.62);
+      const foot = box(sg, 0.082, 0.008, 0.016, MAT.alu, -.017, tubeBase + 0.004, sz * (HX + 0.012));
+      for (const fx of [-.049, .015]) addScrew(sg, fx, tubeBase + 0.008, sz * (HX + 0.012), 0, 1, 0, 0.62);
     }
 
-    // ---- 推料气缸（缸体 + 端盖 + 拉杆 + 活塞杆 + 管卡 + 快插接头 + 蓝色气管） ----
-    const barrel = cyl(sg, 0.013, 0.013, 0.30, MAT.cylinderBarrel, -0.198, FEEDER.barrelY, 0, { axis: 'x', seg: 30 });
-    const capF = cyl(sg, 0.0148, 0.0148, 0.012, MAT.alu, -0.042, FEEDER.barrelY, 0, { axis: 'x', seg: 30 });
-    const capB = cyl(sg, 0.0148, 0.0148, 0.012, MAT.alu, -0.354, FEEDER.barrelY, 0, { axis: 'x', seg: 30 });
-    const gland = cyl(sg, 0.0095, 0.0095, 0.012, MAT.steel, -0.032, FEEDER.barrelY, 0, { axis: 'x', seg: 22 });
-    for (const ty of [-0.017, 0.017]) {
-      const tie = cyl(sg, 0.0022, 0.0022, 0.315, MAT.steel, -0.198, FEEDER.barrelY + ty, 0, { axis: 'x', seg: 8 });
-    }
-    const rod = cyl(sg, 0.0055, 0.0055, FEEDER.rodLen, MAT.chrome, -0.176, FEEDER.barrelY, 0, { axis: 'x', seg: 18 });
-    FEEDER.stations[type].rod = rod;
-    // 两个管卡（铝座 + 螺钉）
-    for (const sx of [-0.298, -0.098]) {
-      const saddle = box(sg, 0.03, 0.018, 0.05, MAT.alu, sx, FEEDER.barrelY - 0.006, 0);
-      for (const fz of [-0.016, 0.016]) addScrew(sg, sx, FEEDER.barrelY + 0.003, fz, 0, 1, 0, 0.58);
-    }
-    // 快插接头（白色 + 蓝色释放环）+ 两条蓝色气管 + 汇流块
-    const man = box(fg, 0.036, 0.016, 0.034, MAT.alu, FEEDER.x - 0.075, DECK_Y + 0.008, zi + 0.062);
-    for (const side of [0, 1]) {
-      const wx = side === 0 ? -0.955 : -0.745;
-      const fit = cyl(sg, 0.006, 0.006, 0.026, MAT.consoleBody, wx - FEEDER.x, FEEDER.barrelY + 0.020, 0, { seg: 14 });
-      const ring = cyl(sg, 0.0072, 0.0072, 0.005, MAT.blueFitting, wx - FEEDER.x, FEEDER.barrelY + 0.031, 0, { seg: 14 });
-      const mx = FEEDER.x - 0.075 + (side ? 0.012 : -0.012);
-      // 汇流块上的白色快插接头 + 蓝色释放环（对应实拍气管接头）
-      cyl(fg, 0.0058, 0.0058, 0.012, MAT.consoleBody, mx, DECK_Y + 0.022, zi + 0.062, { seg: 14 });
-      cyl(fg, 0.0068, 0.0068, 0.004, MAT.blueFitting, mx, DECK_Y + 0.029, zi + 0.062, { seg: 14 });
-      const air = tube(fg, [
-        [wx, FEEDER.barrelY + 0.034, zi],
-        [wx - 0.006, FEEDER.barrelY + 0.070, zi + 0.022],
-        [wx + (mx - wx) * 0.55, DECK_Y + 0.058, zi + 0.052],
-        [mx, DECK_Y + 0.040, zi + 0.062],
-        [mx, DECK_Y + 0.031, zi + 0.062],
-      ], 0.0026, side ? MAT.consoleBody : MAT.blueFitting, 24, 6);
-    }
-  }
-}
-
+    // 照片 64 的三道铝座，活塞杆与对应料筒、过桥板共轴。
+    const y=FEEDER.barrelY, rear=-.204, front=-.040;
+    // 在金属座中间留出工件及推杆的通道。
+    for(const sign of [-1,1]){
+      box(sg,.078,.044,.008,MAT.aluBright,0,tubeBase+.030,sign*.040);
+      box(sg,.078,.004,.012,MAT.alu,0,tubeBase+.052,sign*.039);
+    }
+    rbox(sg,front-rear,.038,.050,.002,MAT.aluBrushed,(front+rear)/2,y,0);
+    box(sg,.018,.040,.053,MAT.alu,rear+.009,y,0);
+    box(sg,.014,.040,.053,MAT.alu,front-.007,y,0);
+    for(const x of [rear+.01,front-.007])for(const z of [-.018,.018])
+      addScrew(sg,x,y+.020,z,0,1,0,.42);
+    cyl(sg,.011,.011,.010,MAT.steel,front+.005,y,0,{axis:'x',seg:20});
+    const rest=FEEDER.x-FEEDER.halfWidth[type]-FEEDER.rodLen/2;
+    const rod=cyl(sg,.006,.006,FEEDER.rodLen,MAT.chrome,rest-FEEDER.x,y,0,{axis:'x',seg:18});
+    Object.assign(FEEDER.stations[type],{rod,rest});
+
+    // 尾端调速阀和快插。蓝色、黑色气管沿板边向第一根支腿下方收束。
+    const a=rear-.022, b=rear-.072;
+    for(const [x,r,len,mat] of [[rear-.006,.009,.012,MAT.steel],
+      [a,.006,.022,MAT.dark],[a-.016,.009,.012,MAT.steel],
+      [a-.030,.010,.019,MAT.white],[a-.044,.006,.013,MAT.steel],[b,.009,.016,MAT.steel]]){
+      cyl(sg,r,r,len,mat,x,y,0,{axis:'x',seg:12});
+    }
+    const valve=a-.030;
+    cyl(sg,.007,.007,.023,MAT.steel,valve,y+.016,0,{seg:12});
+    cyl(sg,.004,.004,.009,MAT.dark,valve,y+.032,0,{seg:16});
+    cyl(sg,.004,.004,.014,MAT.aluBright,valve,y+.016,.011,{axis:'z',seg:12});
+    for(const side of [-1,1]){
+      const x=side>0?b:valve;
+      cyl(sg,.007,.007,.019,MAT.white,x,y,side*.012,{axis:'z',seg:18});
+      cyl(sg,.006,.006,.004,MAT.dark,x,y,side*.022,{axis:'z',seg:16});
+      const outlet=FEEDER.x+x;
+      const z=zi+side*.024;
+      const index=TYPES.indexOf(type);
+      const tail=DECK_X0-.018-.009*index;
+      const sinkZ=DECK_Z0+.049+index*.01;
+      tube(fg,[[outlet,y,z],[outlet-.013,y,z+side*.012],[tail,y-.009,z+side*.017],
+        [tail-.01,DECK_Y-.036,z],[tail-.009,DECK_Y-.081,lerp(z,sinkZ,.57)],
+        [tail, TABLE_Y+.021,sinkZ],[tail,TABLE_Y+.002,sinkZ]],
+        .0033,side>0?MAT.blueFitting:MAT.rubber,22,8);
+    }
+  }
+  box(fg,.048,.003,.060,MAT.black,DECK_X0-.027,TABLE_Y+.0015,DECK_Z0+.059);
+}
+
 // ---------- 机器人本体（白色 ABB 六轴 + 校徽/校名贴图 + 粗波纹管线缆 + 底座接线盒） ----------
 const RJ = {}; // 关节对象
 const robot = new Group();
@@ -7872,7 +7903,7 @@ function refillTubes() {
 }
 function setRodExt(type, ext) {
   const st = FEEDER.stations[type];
-  if (st && st.rod) st.rod.position.x = (FEEDER.rodRestX - FEEDER.x) + ext * FEEDER.stroke;
+  if (st && st.rod) st.rod.position.x = (st.rest - FEEDER.x) + ext * FEEDER.stroke;
 }
 function clearPush() {
   if (M.push) {
