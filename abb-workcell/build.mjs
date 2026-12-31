@@ -27,6 +27,7 @@ const safe = (s) => s.replace(/<\/script/gi, '<\\/script');
 const html = tpl
   .replace('/*__BADGE__*/', () => badgeUri)
   .replace('/*__CABINET__*/', () => 'data:image/jpeg;base64,' + readFileSync(join(here, 'src/cabinet.jpg')).toString('base64'))
+  .replace('/*__DRIVE__*/', () => 'data:image/png;base64,' + readFileSync(join(here, 'src/drive-labels.png')).toString('base64'))
   .replace('/*__LIB__*/', () => safe(lib))
   .replace('/*__APP__*/', () => safe(app));
 writeFileSync(outFile, html);

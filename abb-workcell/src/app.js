@@ -1205,10 +1205,10 @@ function inspectBay(which) {
   inspection.view=which;
   const [x,y,z,d,dx,dy]={
     main:[.483,.371,.14,.850,-.099,.164],upper:[.45,.518,.14,.690,.032,.060],
-    lower:[.478,.289,.14,.670,-.059,.16],left:[-.53,.323,.31,1.07,.08,.16]
+    lower:[.478,.289,.14,.670,-.059,.16],left:[-.456,.368,.31,1.265,.087,.283]
   }[which];
   controls.minDistance=.24;controls.maxDistance=2.3;
-  controls.minPolarAngle=1.23;controls.maxPolarAngle=1.83;
+  controls.minPolarAngle=which==='left' ? .82 : 1.23;controls.maxPolarAngle=1.83;
   controls.minAzimuthAngle=-.42;controls.maxAzimuthAngle=.42;
   controls.target.set(x,y,z);camera.position.set(x+dx,y+dy,z+d);
   camera.fov=fitFov( camera.aspect, 30, 1.46 );camera.updateProjectionMatrix();
@@ -1311,12 +1311,27 @@ function toggleDoors(which) {
     cyl(g, 0.010, 0.010, 0.052, MAT.steel, sx, 0.042, sz, { seg: 14 });
     cyl(g, 0.018, 0.018, 0.014, MAT.steel, sx, 0.058, sz, { seg: 6 });
   }
+  // 左柜背门通常关闭。保留实体背板，柜内表面随离门深度和边缘距离衰减。
+  const innerFinish=MAT.cabinet.clone();
+  surfaceLight(innerFinish,`
+    vec3 p=surfacePoint;
+    float left=1.-smoothstep(-.045,.21,p.x);
+    float side=.60+.40*smoothstep(-.97,-.72,p.x);
+    float depthLight=.21+.79*smoothstep(-.41,.56,p.z);
+    float ground=1.-smoothstep(.072,.095,p.y);
+    float cover=1.-.76*smoothstep(.54,.69,p.y);
+    float indirect=depthLight*side*cover;
+    float nearBox=1.-smoothstep(.0,.14,length(max(abs(p.xz-vec2(-.611,.309))-vec2(.301,.081),0.)));
+    float shade=mix(indirect,.90-.55*nearBox,ground);
+    float interior=step(-.978,p.x)*step(-.487,p.z)*step(.071,p.y)*step(p.y,.69);
+    outgoingLight*=mix(vec3(1.),shade*vec3(1.02,1.,.96),left*interior);
+  `);
   // 壳体板件
-  box(g, cabW, cabH, wallT, MAT.cabinet, 0, midY, -cabD / 2 + wallT / 2);              // 背板
-  box(g, wallT, cabH, cabD, MAT.cabinet, -cabW / 2 + wallT / 2, midY, 0);             // 左侧板
-  box(g, wallT, cabH, cabD, MAT.cabinet, cabW / 2 - wallT / 2, midY, 0);              // 右侧板
-  box(g, cabW, wallT, cabD, MAT.cabinet, 0, cabTop - wallT / 2, 0);                    // 顶板
-  box(g, cabW, wallT, cabD, MAT.cabinet, 0, cabBot + wallT / 2, 0);                    // 底板
+  box(g, cabW, cabH, wallT, innerFinish, 0, midY, -cabD / 2 + wallT / 2);              // 背板
+  box(g, wallT, cabH, cabD, innerFinish, -cabW / 2 + wallT / 2, midY, 0);             // 左侧板
+  box(g, wallT, cabH, cabD, innerFinish, cabW / 2 - wallT / 2, midY, 0);              // 右侧板
+  box(g, cabW, wallT, cabD, innerFinish, 0, cabTop - wallT / 2, 0);                    // 顶板
+  box(g, cabW, wallT, cabD, innerFinish, 0, cabBot + wallT / 2, 0);                    // 底板
   // 前框（门框条）
   const frameZ = cabD / 2 - 0.006;
   box(g, cabW, 0.026, 0.016, MAT.cabinet, 0, cabTop - 0.013, frameZ);
@@ -1672,47 +1687,271 @@ function toggleDoors(which) {
   }
   // 柜底明线。坐标根据 65/66 号全景和 80/81 号近景逐段核对。
   cable('G',4,[[269,414,171],[269,454,183],[255,480,161],[244,482,113],[244,466,58],[244,447,26]]);
-  cable('G',4.2,[[269,334,171],[271,356,190],[283,459,211],[266,532,235],[215,574,240],[43,577,180],[-187,577,115],[-264,499,61],[-254,257,30]]);
+  cable('G',4.2,[[269,334,171],[271,356,190],[283,459,211],[266,532,235],[215,574,240],[43,577,180],[-187,577,115],[-290,499,61],[-361,446,73],[-433,436,80],[-506,451,86]]);
   cable('G',4.3,[[269,350,171],[269,372,195],[273,481,233],[249,568,280],[124,577,275],[30,577,228],[209,577,202],[581,577,140],[770,541,95],[807,242,75],[801,-33,45]]);
   cable('S',3.4,[[269,318,171],[274,342,204],[298,468,242],[289,548,286],[250,576,324],[95,574,308],[-48,547,240],[-180,358,65],[-276,317,43],[-442,283,54],[-548,279,145]]);
   for(let i=0;i<8;i++){
     const x=-5-i*5;
-    cable(['L','N','G','N'][i%4],2.25,[[-272,529,130],[-150,575,102+i*5],[x-22,578,50+i*5],[x,529,46],[x-9,407,24+i*6],[x+6,240,25+i*5],[x,34,27],[x+36,-14,24],[-143,-19,50+i*7],[-379,-19,60+i*9],[-638,-23,70+i*9],[-800,-38,72+i*8]]);
+    cable(['L','N','G','N'][i%4],2.25,[[-545,489,102+i*3],[-369,547,124+i*4],[-258,559,145+i*4],[-150,575,102+i*5],[x-22,578,50+i*5],[x,529,46],[x-9,407,24+i*6],[x+6,240,25+i*5],[x,34,27],[x+36,-14,24],[-143,-19,50+i*7],[-379,-19,60+i*9],[-638,-23,70+i*9],[-800,-38,72+i*8]]);
   }
-  // 左柜控制箱（65、76、77 号）：顶面插头、端子块和弯曲电缆。
-  const caseMetal=paint(0xa4a6aa,.39,.54);
-  Rb(-648,404,242,665,352,206,4,caseMetal);
-  for(const x of [-970,-326])for(const y of [239,410,569])screw(x,y,345.5,4);
-  B(-720,224,276,165,8,107,steel);
-  Rb(-725,188,259,95,69,67,7,steel);
-  B(-725,215,259,108,12,81,caseMetal);
-  C(-664,180,257,20,30,zinc,'x');C(-775,206,311,12,44,zinc,'y');
-  Rb(-851,211,270,47,35,29,3,zinc);
-  B(-886,214,320,91,28,21,green);
-  for(let i=0;i<12;i++){
-    B(-926+i*7.2,199,322,5,5,9,MAT.amber);
-    cable('B',1.4,[[-925+i*7,199,315],[-931+i*7,190-i%3*3,303],[-934+i*7,205,292],[-930+i*7,224,287]]);
-  }
-  B(-356,224,304,52,9,63,black);B(-356,218,320,23,6,15,MAT.estopRed);
-  Rb(-356,201,290,23,39,21,3,black);
-  cable('N',5,[[-356,185,290],[-348,131,279],[-318,118,245],[-290,153,221],[-268,325,254],[-199,572,321],[-59,573,301],[-88,557,193],[-233,524,105],[-260,115,56]]);
-  cable('S',16,[[-653,180,257],[-586,181,250],[-499,234,179],[-379,344,100],[-283,497,100],[-215,551,141],[-264,563,210],[-320,507,214]]);
-  cable('N',6,[[-775,184,311],[-731,118,309],[-613,119,272],[-478,229,166],[-405,449,100],[-392,565,169],[-235,568,220],[-148,572,275],[-205,574,363],[-352,573,259],[-391,523,184]]);
-  cable('L',8,[[-851,197,270],[-850,145,234],[-761,125,198],[-621,166,141],[-442,368,120],[-239,420,155],[-284,557,213],[-157,570,203],[-214,498,148],[-317,518,173]]);
-  const tags=makeCanvasTex(768,384,(c)=>{
-    c.fillStyle='#e9e9e7';c.fillRect(0,0,768,384);
-    c.fillStyle='#222';c.font='bold 27px Arial';c.fillText('DRIVE SYSTEM  2B',22,44);
-    c.fillStyle='#ae1c19';c.font='900 42px Arial';c.fillText('ABB',640,48);
-    for(let i=0;i<3;i++){
-      c.fillStyle=i===0?'#ecc154':'#c2c3c3';c.fillRect(14+i*249,78,236,48);
-      c.fillStyle='#202127';c.font='bold 21px Arial';c.fillText(['WARNING','CAUTION','TYPE A'][i],42+i*249,111);
-      for(let j=0;j<15;j++)c.fillRect(18+i*249,142+j*14,180+(j*23%44),3);
+  // 左柜控制器。以 65 号正面、76/77 号顶部为准，单位 mm。
+  // 原点为面板左下角。x 向右，h 向上，d 从门侧往柜内。
+  const width=602, height=396, depth=162;
+  const P=(x,h,d)=>new Vector3(-1040+x,h-583,355-d);
+  const slab=(x,h,d,w,t,l,m,r=0)=>r
+    ? Rb(x-1040,583-h,355-d,w,t,l,r,m)
+    : B(x-1040,583-h,355-d,w,t,l,m);
+  const pin=(x,h,d,r,l,m,axis='y',seg=20)=>
+    cyl(g,r,r,l,m,x-1040,h-583,355-d,{axis,seg});
+  const alloy=paint(0xc1c1ba,.38,.55), bright=paint(0xd3d1c3,.26,.68);
+  const nickel=paint(0xbeb59d,.28,.70), warm=paint(0xcdc4b1,.43,.43);
+  const vinyl=paint(0x101117,.35,.05), charcoal=paint(0x27292e,.46,.13);
+  const orange=paint(0xf5a13d,.5,.02), leaf=paint(0x87b865,.52,.04);
+  const redLead=paint(0xb83440,.45,.04), greyLead=paint(0xa9a8ac,.48,.04);
+  const markWhite=paint(0xe7e7e5,.47,.02);
+  function fastener(x,h,d,r=4,top=false){
+    const a=top?'y':'z';
+    pin(x,h,d,r*1.14,.7,steel,a);
+    pin(x,h+(top?.45:0),d-(top?0:.45),r,1.25,bright,a);
+    for(const flip of [true,false]){
+      const len=flip?1.28*r:.25*r,wide=flip?.25*r:1.28*r;
+      slab(x,h+(top?1.14:0),d-(top?0:1.14),len,top?.16:wide,top?wide:.16,dark);
     }
+  }
+  // 机身和可拆前盖分件。细密锌花和横向拉丝都附着于金属面。
+  const grain=makeCanvasTex(1024,768,(c,w,h)=>{
+    const r=rng(6576), data=c.createImageData(w,h);
+    for(let j=0;j<h;j++){
+      const row=(r()-.5)*6;
+      for(let i=0;i<w;i++){
+        const n=4*(j*w+i), tone=196+row+(r()+r()-1)*14;
+        data.data.set([tone,tone+2,tone+4,255],n);
+      }
+    }
+    c.putImageData(data,0,0);
   });
-  face(-749,513,345.5,386,105,null,new MeshBasicMaterial({map:tags})).rotation.z=Math.PI;
-  face(-892,397,345.8,115,100,null,new MeshBasicMaterial({map:tags})).rotation.z=Math.PI;
-  const ce=makeCanvasTex(128,64,(c)=>{c.fillStyle='#eee';c.fillRect(0,0,128,64);c.fillStyle='#15171a';c.font='bold 58px Arial';c.fillText('CE',19,53);});
-  face(-911,303,345.8,78,39,null,new MeshBasicMaterial({map:ce})).rotation.z=Math.PI;
+  const panelSteel=new MeshStandardMaterial({map:grain,roughness:.48,metalness:.6,envMapIntensity:1.5});
+  surfaceLight(panelSteel,`
+    vec3 v=normalize(cameraPosition-surfacePoint);
+    vec2 uv=(surfacePoint.xy-vec2(-.912,.072))/vec2(.602,.396);
+    float sheen=exp(-pow(abs(uv.y-.39-.26*uv.x+.26*v.y)*2.4,2.));
+    float edges=smoothstep(-.04,.29,uv.x)*smoothstep(-.05,.26,uv.y);
+    float rim=1.-smoothstep(.0,.009,min(uv.x,1.-uv.x));
+    vec3 silver=vec3(.90,.94,1.)*(.11+.42*sheen+.11*edges+.07*rim);
+    float baseShade=.55+.45*smoothstep(.03,.38,uv.y);
+    float sideShade=.67+.33*smoothstep(-.05,.28,uv.x);
+    float band=exp(-pow(abs(uv.y-.72+v.y*.31)*2.8,2.));
+    outgoingLight=(outgoingLight*.69+silver*diffuseColor.rgb+vec3(.15,.16,.16)*band)*baseShade*sideShade;
+  `);
+  const lid=paint(0xb6b7b8,.41,.56);
+  surfaceLight(lid,`
+    vec2 local=vec2(surfacePoint.x+.912,.39-surfacePoint.z);
+    float occlusion=.62*(1.-smoothstep(.052,.103,length(local-vec2(.215,.082))))
+      +.55*(1.-smoothstep(.026,.078,length(local-vec2(.111,.056))))
+      +.62*(1.-smoothstep(.024,.068,length(local-vec2(.567,.066))));
+    outgoingLight=(outgoingLight+vec3(.15,.148,.14))*(1.-min(occlusion,.68));
+  `);
+  slab(width/2,height/2,depth/2+1.6,width-1,height-1,depth-3.2,lid,3);
+  slab(width/2,height/2,3.25,width-2,height-2,1,charcoal);
+  slab(width/2,height/2,1.5,width,height,3,panelSteel,1.25);
+  for(const x of [10,width-10])for(const h of [10,190,374])fastener(x,h,-.2,4.1);
+  for(const h of [53,214,291,360])pin(width-11,h,-.3,2.15,.7,steel,'z');
+  fastener(305,390,-.18,3.7);
+
+  // 从实拍逐张校正标签透视。标签在实机上倒装，纹理保留拍摄时的方向。
+  const original=document.getElementById('driveAtlas');
+  const ink=new LIB.Texture(original);
+  ink.colorSpace=SRGBColorSpace;ink.anisotropy=8;
+  const refresh=()=>{ink.needsUpdate=true;frameState='';};
+  if(original.complete)refresh();else original.addEventListener('load',refresh,{once:true});
+  const labelMat=new MeshBasicMaterial({map:ink,alphaTest:.45,color:lin(1.22,1.22,1.22)});
+  function sticker(x,h,d,w,t,u,v,sw,sh,top=false){
+    const f=face(x-1040,583-h,355-d,w,t,null,labelMat);
+    const uv=f.geometry.attributes.uv;
+    for(let i=0;i<4;i++)uv.setXY(i,(u+uv.getX(i)*sw)/1024,1-(v+(1-uv.getY(i))*sh)/512);
+    if(top)f.rotation.x=-Math.PI/2;
+    return f;
+  }
+  sticker(72,286,-.36,75,51,8,8,148,96);
+  sticker(94,192,-.36,120,108,170,8,234,213);
+  sticker(94,81,-.36,120,101,420,8,245,207);
+  sticker(209,114,-.36,93,18,8,128,150,39);
+  sticker(214,63,-.36,99,81,688,8,204,157);
+  sticker(55,15,-.36,39,18,8,192,110,52);
+  sticker(298,53,-.36,34,64,906,8,92,168);
+  sticker(344,47,-.36,54,53,687,189,150,150);
+  const title=sticker(405,height+.22,79,179,39,8,280,394,54,true);
+  title.material=lid.clone();
+  title.material.map=ink;
+  title.material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+      float inkDensity=1.-smoothstep(.015,.085,texture2D(map,vMapUv).g);
+      diffuseColor.rgb*=1.-.87*inkDensity;
+    `);
+  };
+
+  // 以顶盖为零高度布置全部插座、紧固件和出线护套。
+  const cap=(x,h,d,w,t,l,m,r=0)=>slab(x,height+h,d,w,t,l,m,r);
+  const post=(x,h,d,r,l,m,axis,seg)=>pin(x,height+h,d,r,l,m,axis,seg);
+  function loom(mat,r,points,segments=42,sides=10){
+    const path=new CatmullRomCurve3(points.map(v=>P(...v)));
+    const mesh=new Mesh(new TubeGeometry(path,segments,r,sides,false),mat);
+    mesh.receiveShadow=true;g.add(mesh);
+    return path;
+  }
+  // 绿色双排弹簧端子、后排蓝色跳线和相邻金属 D 形插头。
+  cap(96,2,37,86,4,33,charcoal);
+  cap(96,10,37,79,16,29,leaf,1.7);
+  sticker(96,height+6,22.25,78,4.5,8,375,395,23);
+  cap(38,1,39,13,2,20,black);
+  cap(80,7,96,66,14,19,charcoal);
+  for(let i=0;i<16;i++){
+    const x=59+i*4.94;
+    for(const d of [29,42]){
+      cap(x,18.9,d,4.3,3.2,5.8,orange);
+      cap(x,18.1,d+4.4,3.1,.45,2.1,dark);
+    }
+    const a=50+i*4;
+    cap(a,14.5,90,3.1,2.5,3.2,orange);
+    post(a,17,96,1.55,6,ivory,'y',8);
+    const lift=height+22+(i%4)*2.0;
+    loom(wireMats.B,1.06,[[a,height+19,96],[a-1,lift,99],
+      [a-6,lift+3,107],[a-10,lift-3,110],[Math.max(49,a-11),height+10,104]],14,6);
+  }
+  cap(143,3,97,55,6,26,charcoal,2);
+  cap(143,19,96,48,30,20,nickel,3);
+  cap(143,35,96,34,11,18,nickel,4);
+  sticker(143,height+19,85.7,46,28,420,354,198,140);
+  for(const y of [8,14,19])cap(143,y,85.4,36,.8,.8,bright);
+  fastener(155,height+26,85,2.4);
+  for(const x of [124,162]){
+    post(x,38,96,2.8,12,bright);
+    post(x,45,96,3.3,10,black);
+  }
+  post(143,42,96,9,6,nickel);
+  // 四角固定板、矩形重载插头、转轴和两侧压紧锁扣。
+  cap(219,1.8,79,129,3.6,145,alloy,1.2);
+  for(const x of [163,275])for(const z of [16,138])fastener(x,height+3.7,z,4.8,true);
+  cap(219,6.4,100,119,6,89,bright,2);
+  for(const x of [168,270])for(const z of [62,138])fastener(x,height+9.7,z,4.3,true);
+  cap(219,23,100,94,31,75,alloy,4);
+  cap(219,36,100,96,4,77,steel,1);
+  cap(219,49,100,98,23,78,warm,4);
+  cap(219,89,100,86,65,73,warm,5);
+  cap(219,95,62,73,40,3,alloy,1.2);
+  cap(219,95,60,67,35,1.5,warm);
+  // 只用近照可辨认的标志，接头周围保留实体压边。
+  // 原图中被电缆挡住的标志部分沿用接头底色，避免把遮挡也印在外壳上。
+  const stamp=sticker(219,height+95,59,66,34,840,184,172,210);
+  stamp.material=warm.clone();
+  stamp.material.map=ink;
+  stamp.material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+      vec4 emboss=texture2D(map,vMapUv);
+      diffuseColor.rgb*=1.+emboss.a*clamp((emboss.g-.52)*.81,-.3,.18);
+    `);
+  };
+  sticker(219,height+122,100,29,44,8,415,124,64,true);
+  sticker(219,height+20,62,16,10,428,246,72,58);
+  for(const side of [-1,1]){
+    const x=219+side*50;
+    post(x,46,91,8,11,steel,'x');
+    post(x+side*5,46,91,5,4,bright,'x');
+    cap(x+side*3,32,75,5,28,9,steel,1);
+    cap(x+side*3,43,81,5,9,19,steel,1);
+    post(x+side*3,21,74,4,9,bright,'x');
+  }
+  // 顶部横向灰线的六角压盖和靠门一侧带滚花的圆形接头。
+  for(const [x,r,len,m,n] of [[266,21,12,alloy,32],[275,19,11,bright,28],
+    [286,22,14,nickel,6],[294,17,5,dark,28]])post(x,98,100,r,len,m,'x',n);
+  for(const [y,r,len,m,n] of [[7,15,7,nickel,6],[14,12,9,bright,24],
+    [24,11,13,nickel,28],[35,11.7,8,bright,24],[51,11.2,25,nickel,32],
+    [66,11.8,10,bright,6],[73,8,6,vinyl,24]])post(208,y,28,r,len,m,'y',n);
+  for(const y of [16,21,29,39,62])post(208,y,28,12.1,1.9,bright);
+  for(let j=0;j<22;j++){
+    const t=j*Math.PI/11;
+    post(208+11.2*Math.cos(t),51,28+11.2*Math.sin(t),.55,17,bright,'y',6);
+  }
+  // 电源座前侧是亮红色船形开关，后侧为黑色插头及带横槽的应力消除套。
+  cap(566,2,72,58,4,121,vinyl,2);
+  for(const x of [545,587])for(const z of [20,119])fastener(x,height+4,z,3.9,true);
+  cap(566,5,38,31,5,30,charcoal,2);
+  const rocker=paint(0x9e0014,.19,.15);
+  rocker.emissive.setHex(0x97000d);
+  cap(566,9,38,25,6,21,rocker,2).rotation.x=.24;
+  cap(566,12.2,34,19,1.2,1.8,MAT.estopRed,.45);
+  cap(566,8,86,41,10,45,charcoal,3);
+  cap(566,22,86,36,30,36,vinyl,4);
+  cap(566,21,67,11,10,1,charcoal,1);
+  cap(566,21,66,5,4,1,MAT.estopRed);
+  cap(566,34,86,30,9,30,vinyl,4);
+  cyl(g,8.4,16,21,vinyl,566-1040,height+41-583,355-86,{seg:28});
+  post(566,57,86,8.5,34,vinyl);
+  for(let j=0;j<7;j++)post(566,43+j*4.5,86,11-j*.30,2.6,charcoal);
+
+  // 仅沿 65、76、77 号照片中可见的方向走线。柜后的遮挡段止于遮挡面。
+  const sleeve=(mat,r,curve,start,end)=>{
+    const pts=Array.from({length:9},(_,i)=>curve.getPointAt(lerp(start,end,i/8)));
+    g.add(new Mesh(new TubeGeometry(new CatmullRomCurve3(pts),12,r,12,false),mat));
+  };
+  const signal=loom(vinyl,5.8,[[208,469,28],[209,489,28],[226,524,33],[264,553,40],
+    [316,559,56],[379,540,88],[447,488,133],[502,409,182],[536,326,210],[547,205,226]],72,14);
+  sleeve(markWhite,6.25,signal,.069,.121);
+  sleeve(markWhite,6.25,signal,.385,.442);
+  const marker=signal.getPointAt(.411);
+  sticker(marker.x+1036,marker.y+573,352-marker.z,29,14,530,246,96,37).rotation.z=-.40;
+  loom(greyLead,13.5,[[296,494,100],[334,491,100],[378,480,105],[426,457,119],
+    [468,423,153],[508,361,196],[554,294,214],[617,218,220],[656,147,214],[626,93,219],[563,79,214]],78,16);
+  loom(redLead,7.2,[[143,439,96],[144,456,96],[160,480,97],[195,501,116],
+    [253,496,144],[307,451,177],[364,361,218],[441,313,255]],58,12);
+  // 右上电源线形成一个连续的倒 U，垂到柜底再向后绕回。
+  loom(vinyl,5.1,[[566,467,86],[577,501,86],[599,524,88],[617,526,89],
+    [631,502,89],[637,436,82],[642,334,70],[652,220,58],[665,114,27],
+    [685,37,-28],[729,10,-49],[805,10,-34],[826,11,1],[799,14,82],
+    [757,24,145],[683,56,183],[595,122,204]],232,14);
+  loom(redLead,4.1,[[451,346,232],[503,408,215],[558,416,208],
+    [601,398,204],[625,313,182],[604,245,195],[557,217,200]],56);
+  loom(redLead,6.7,[[535,313,226],[601,318,203],[630,264,161],[619,168,106],
+    [611,62,69],[639,27,48],[709,30,60],[742,76,92],[703,117,149],[609,132,196],[528,91,211]],126,14);
+  loom(redLead,6.1,[[563,222,210],[638,198,164],[688,219,149],[698,228,119],
+    [672,209,85],[641,130,50],[633,70,47],[667,37,56],[705,79,112],[619,177,227]],118,14);
+  loom(vinyl,5.3,[[561,207,192],[637,174,127],[698,121,95],[743,84,70],
+    [803,55,47],[840,22,45],[799,10,56],[675,22,102],[563,86,198]],102,12);
+  for(let j=0;j<3;j++){
+    const d=214+j*26;
+    loom(greyLead,4.7,[[477,339,d],[548,416-j*22,d],[629,413-j*22,d-10],
+      [696-j*17,351-j*19,d-28],[717-j*18,307-j*16,d-7],[688,291-j*11,d+12],[577,284,d+27]],68);
+  }
+  loom(wireMats.G,4.1,[[159,418,113],[223,447,169],[358,397,220],[472,298,224]]);
+  // 柜顶固定线束由左向中间立框汇拢，后背保持闭合。
+  loom(redLead,5.4,[[43,619,193],[45,561,190],[49,471,190],[42,395,185],[41,310,189]]);
+  for(let j=0;j<7;j++){
+    const d=226+j*14;
+    loom([wireMats.G,wireMats.B,vinyl,vinyl,greyLead,vinyl,greyLead][j],j===0?3.8:2.1,
+      [[175+j*43,616,d],[248+j*29,574+j*5,d],[399,537+7*j,d],
+       [553,552+5*j,d-15],[716,576-j*3,d-12],[770,574-j*4,d-8],
+       [801+j*4,525,d],[811+j*4,426,d],[818+j*4,188,d-5],
+       [805,65+j*4,d],[716,44+j*3,d-29],[578,54+j*4,d+24]],84,8);
+  }
+  // 门框内侧立筋和箱底。柜门开启时随柜内组件显示。
+  slab(854,308,-78,59,600,35,cream,2);
+  slab(780,307,156,12,594,84,alloy);
+  for(let h=39;h<588;h+=24)slab(780,h,113,6,13,2,dark);
+  slab(780,23,134,13,9,204,alloy);
+  slab(-29,316,260,29,590,39,steel);
+  slab(-25,314,240,4,586,4,dark);
+  slab(-51,120,-79,19,85,18,alloy,2);
+  for(const y of [92,146])pin(-54,y,-87,6,35,steel);
+  // 顶盖与底板上的局部遮蔽随三维几何固定，镜头改变时不会漂移。
+  const shadowTex=makeCanvasTex(256,128,(c,w,h)=>{
+    c.shadowColor='black';c.shadowBlur=14;c.fillStyle='#111';
+    c.fillRect(18,16,w-36,h-32);
+  });
+  const footShadow=new Mesh(new PlaneGeometry(width+92,depth+55),
+    new MeshBasicMaterial({map:shadowTex,transparent:true,opacity:.53,depthWrite:false}));
+  footShadow.rotation.x=-Math.PI/2;
+  footShadow.position.copy(P(width/2,.4,depth/2));
+  g.add(footShadow);
 }
 }
 // ---------- 机器人安装垫块 ----------

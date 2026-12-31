@@ -43,13 +43,29 @@ try {
     }
     click('btnInspect');a.advance(1);
     check(a.DOORS.interior.visible && document.getElementById('cabinetAtlas').naturalWidth===1536,'cabinet');
+    const sheet=document.getElementById('driveAtlas');
+    check(sheet.complete && sheet.naturalWidth===1024 && sheet.naturalHeight===512,'left labels');
+    const bay=a.DOORS.interior;
+    bay.updateWorldMatrix(true,true);
+    const pt=a.camera.position.clone();
+    let front=-Infinity,decals=0;
+    bay.traverse(o=>{
+      if(!o.isMesh)return;
+      const attr=o.geometry.attributes.position;
+      if(o.material.map?.image===sheet)decals+=attr.count/6;
+      for(let i=0;i<attr.count;i++){
+        pt.fromBufferAttribute(attr,i).applyMatrix4(o.matrixWorld);
+        if(pt.x<0)front=Math.max(front,pt.z);
+      }
+    });
+    check(decals>=8 && front>.38 && front<.492,'left door clearance '+front);
     for(const key of ['main','upper','lower','left','exit']){
       document.querySelector('[data-bay="'+key+'"]').click();a.renderNow();
     }
     click('btnDoors');a.advance(1);check(!a.DOORS.interior.visible,'close');
     click('programSort');a.advance(1);check(!a.film.enabled,'sort');
     click('programVideo');check(a.film.enabled,'film again');
-    return {ticks,minY,maxJump};
+    return {ticks,minY,maxJump,front,decals};
   });
   console.log(result);
   assert.deepEqual(errors,[]);
