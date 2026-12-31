@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="icon" href="data:,">
+<title>ABB 六轴机器人实训台 · 网页仿真</title>
+<style>
+  :root{
+    --panel: rgba(12, 17, 24, .84);
+    --line: rgba(255, 255, 255, .085);
+    --ink: #e9eef4;
+    --muted: #8b98a6;
+    --accent: #4da3ff;
+    --green: #3ddc84;
+    --amber: #ffb020;
+    --red: #ff4b4b;
+    --cyan: #2dd4bf;
+    --font: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+  }
+  *{ box-sizing: border-box; }
+  html, body{ margin: 0; height: 100%; overflow: hidden; background: #11161c; color: var(--ink); font-family: var(--font); -webkit-font-smoothing: antialiased; }
+  #gl{ position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; cursor: grab; }
+  #gl:active{ cursor: grabbing; }
+
+  .panel{
+    position: fixed; top: 14px; z-index: 5;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .05);
+    backdrop-filter: blur(16px) saturate(1.15);
+    -webkit-backdrop-filter: blur(16px) saturate(1.15);
+    padding: 13px 13px 14px;
+    max-height: calc(100vh - 28px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,.18) transparent;
+    font-size: 13px;
+  }
+  .panel::-webkit-scrollbar{ width: 6px; }
+  .panel::-webkit-scrollbar-thumb{ background: rgba(255,255,255,.16); border-radius: 3px; }
+  .panel.left{ left: 14px; width: 268px; }
+  .panel.right{ right: 14px; width: 300px; }
+
+  /* ---- brand ---- */
+  .brand{ padding: 2px 2px 11px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+  .brand-title{ font-size: 18px; font-weight: 700; letter-spacing: .03em; line-height: 1.2; }
+  .brand-sub{ margin-top: 4px; font-size: 11.5px; color: var(--muted); letter-spacing: .03em; }
+  .brand-tag{ display: inline-block; margin-top: 7px; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; color: #ffd58a;
+    background: rgba(255, 176, 32, .12); border: 1px solid rgba(255, 176, 32, .25); letter-spacing: .04em; }
+
+  .panel-head{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+  .panel-head h2{ margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .14em; text-transform: uppercase; }
+  .pill{ display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    background: rgba(255,255,255,.08); color: #c6d0da; border: 1px solid rgba(255,255,255,.09); white-space: nowrap; }
+  .pill::before{ content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+  .pill.idle{ color: #aeb9c5; }
+  .pill.run{ color: var(--green); background: rgba(61, 220, 132, .1); border-color: rgba(61, 220, 132, .32); }
+  .pill.pause{ color: var(--amber); background: rgba(255, 176, 32, .1); border-color: rgba(255, 176, 32, .32); }
+  .pill.estop{ color: #ff6b6b; background: rgba(255, 75, 75, .14); border-color: rgba(255, 75, 75, .42); animation: blink .9s infinite; }
+  .pill.manual{ color: var(--cyan); background: rgba(45, 212, 191, .1); border-color: rgba(45, 212, 191, .32); }
+  .pill.reset{ color: var(--accent); background: rgba(77, 163, 255, .12); border-color: rgba(77, 163, 255, .34); }
+  @keyframes blink{ 50%{ opacity: .55; } }
+
+  /* ---- step list ---- */
+  .steps{ list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .steps li{ display: flex; align-items: center; gap: 8px; padding: 4px 7px; border-radius: 7px; color: #9aa7b4; font-size: 12.5px;
+    border-left: 2px solid transparent; transition: background .18s, color .18s, border-color .18s; }
+  .steps li .num{ display: inline-grid; place-items: center; width: 17px; height: 17px; flex: 0 0 17px; border-radius: 50%;
+    font-size: 10px; font-weight: 700; background: rgba(255,255,255,.07); color: #8493a2; }
+  .steps li .tag{ margin-left: auto; font-size: 10px; color: #5f6d7b; letter-spacing: .04em; }
+  .steps li.active{ color: #f2f7fc; background: linear-gradient(90deg, rgba(77, 163, 255, .22), rgba(77, 163, 255, .04)); border-left-color: var(--accent); }
+  .steps li.active .num{ background: var(--accent); color: #06131f; }
+  .steps li.active .tag{ color: #9ecbff; }
+  .steps li.done .num{ background: rgba(61, 220, 132, .22); color: #7fe7ab; }
+  body.manual-mode .steps li.active{ background: linear-gradient(90deg, rgba(45, 212, 191, .18), rgba(45, 212, 191, .03)); border-left-color: var(--cyan); }
+  body.manual-mode .steps li.active .num{ background: var(--cyan); }
+
+  .divider{ height: 1px; background: var(--line); margin: 11px 0; }
+
+  /* ---- IO ---- */
+  .io-grid{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
+  .io{ display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #8e9ba8; padding: 3px 5px; border-radius: 6px; background: rgba(255,255,255,.025); }
+  .io i{ width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: #2a323b; border: 1px solid rgba(255,255,255,.12); transition: background .12s, box-shadow .12s; }
+  .io.on{ color: #e6edf4; }
+  .io.on i{ background: var(--c, var(--green)); border-color: transparent; box-shadow: 0 0 9px var(--c, var(--green)), 0 0 2px var(--c, var(--green)); }
+
+  /* ---- metrics ---- */
+  .metrics{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .metric{ background: rgba(255,255,255,.035); border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px; }
+  .metric label{ display: block; font-size: 10.5px; color: var(--muted); letter-spacing: .06em; margin-bottom: 2px; }
+  .metric b{ font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .02em; color: #f3f7fb; line-height: 1.15; }
+  .metric b small{ font-size: 11px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+
+  /* ---- controls ---- */
+  .btn-grid{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .btn{ appearance: none; border: 1px solid rgba(255,255,255,.12); border-radius: 9px; height: 40px; cursor: pointer; color: #fff;
+    font-family: var(--font); font-size: 13px; font-weight: 600; letter-spacing: .02em; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    transition: filter .15s, transform .08s, box-shadow .15s; }
+  .btn:hover{ filter: brightness(1.12); }
+  .btn:active{ transform: translateY(1px); }
+  .btn:disabled{ opacity: .4; cursor: not-allowed; filter: none; }
+  .btn.start{ background: linear-gradient(180deg, #2fa863, #1f7f49); border-color: rgba(84, 226, 148, .4); box-shadow: 0 4px 14px rgba(28, 140, 80, .28); }
+  .btn.pause{ background: linear-gradient(180deg, #c78a22, #96630f); border-color: rgba(255, 196, 90, .35); }
+  .btn.pause.on{ box-shadow: 0 0 0 2px rgba(255, 176, 32, .45) inset; }
+  .btn.reset{ background: linear-gradient(180deg, #46566a, #313e4d); border-color: rgba(160, 190, 220, .25); }
+
+  .estop{ position: relative; width: 100%; height: 48px; margin-top: 8px; border-radius: 10px; cursor: pointer; color: #fff; font-family: var(--font);
+    font-size: 15px; font-weight: 800; letter-spacing: .2em; display: flex; align-items: center; justify-content: center; gap: 10px;
+    background: linear-gradient(180deg, #c43232, #8a1b1b); border: 1px solid rgba(255, 100, 100, .55);
+    box-shadow: inset 0 0 0 3px rgba(0, 0, 0, .22), 0 5px 16px rgba(190, 36, 36, .28); transition: filter .15s, transform .08s; }
+  .estop:hover{ filter: brightness(1.1); }
+  .estop:active{ transform: translateY(1px); }
+  .estop .mushroom{ width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ff8f8f, #e22626 55%, #8f1010);
+    border: 3px solid #f2c230; box-shadow: 0 0 10px rgba(255, 80, 80, .5); }
+  .estop.on{ background: linear-gradient(180deg, #ff4646, #b31616); animation: pulse 1s infinite; }
+  .estop.on .mushroom{ box-shadow: 0 0 16px rgba(255, 120, 120, .95); }
+  @keyframes pulse{ 50%{ box-shadow: inset 0 0 0 3px rgba(0,0,0,.2), 0 0 26px rgba(255, 70, 70, .65); } }
+
+  .row{ display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 12.5px; color: #b5c1cd; }
+  .row b{ font-size: 12.5px; font-weight: 700; color: #f0f5fa; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
+  .slider-row input[type=range]{ flex: 1; }
+
+  input[type=range]{ -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); outline: none; cursor: pointer; }
+  input[type=range]::-webkit-slider-thumb{ -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #f4f8fc; border: 2px solid var(--accent); box-shadow: 0 1px 5px rgba(0,0,0,.55); cursor: pointer; }
+  input[type=range]::-moz-range-thumb{ width: 12px; height: 12px; border-radius: 50%; background: #f4f8fc; border: 2px solid var(--accent); cursor: pointer; }
+  input[type=range]:disabled{ opacity: .35; cursor: not-allowed; }
+
+  .switch{ position: relative; display: inline-block; width: 38px; height: 22px; flex: 0 0 38px; }
+  .switch input{ opacity: 0; width: 0; height: 0; }
+  .switch i{ position: absolute; inset: 0; border-radius: 11px; background: rgba(255,255,255,.15); transition: .2s; cursor: pointer; }
+  .switch i::before{ content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; border-radius: 50%; background: #fff; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+  .switch input:checked + i{ background: #2f8f5b; }
+  .switch input:checked + i::before{ transform: translateX(16px); }
+
+  .seg{ display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-top: 10px; background: rgba(255,255,255,.06); border-radius: 9px; padding: 3px; }
+  .seg button{ appearance: none; border: 0; border-radius: 7px; background: transparent; color: #93a1af; font-family: var(--font); font-size: 12.5px; font-weight: 600;
+    height: 31px; cursor: pointer; transition: background .15s, color .15s; }
+  .seg button.on{ background: #2b6aa8; color: #fff; box-shadow: 0 2px 8px rgba(20, 60, 110, .35); }
+  .seg button[data-mode="manual"].on{ background: #1b7a70; }
+
+  .manual{ margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); transition: opacity .2s; }
+  .manual.off{ opacity: .5; }
+  .manual-head{ display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .manual-head span{ font-size: 12px; font-weight: 600; color: #cdd7e1; letter-spacing: .05em; }
+  .manual-head small{ font-size: 10.5px; color: var(--muted); }
+  .joint-row{ display: grid; grid-template-columns: 24px 1fr 46px; align-items: center; gap: 7px; margin-top: 6px; }
+  .joint-row label{ font-size: 11px; font-weight: 700; color: #90a0b0; letter-spacing: .02em; }
+  .joint-row input[type=range]{ width: 100%; }
+  .joint-row b{ font-size: 11px; color: #dbe5ee; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .manual.off .joint-row label{ color: #62707e; }
+
+  .hint{ position: fixed; left: 50%; bottom: 13px; transform: translateX(-50%); z-index: 5; pointer-events: none;
+    padding: 7px 14px; border-radius: 999px; background: rgba(12, 17, 24, .62); border: 1px solid var(--line); color: #b6c2ce;
+    font-size: 11.5px; letter-spacing: .04em; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); white-space: nowrap; }
+
+  #toast{ position: fixed; left: 50%; top: 20px; transform: translate(-50%, -12px); z-index: 9; pointer-events: none; opacity: 0;
+    padding: 9px 18px; border-radius: 10px; background: rgba(20, 26, 34, .92); border: 1px solid rgba(255, 176, 32, .4); color: #ffd58a;
+    font-size: 12.5px; letter-spacing: .03em; box-shadow: 0 10px 30px rgba(0,0,0,.4); transition: opacity .2s, transform .2s; }
+  #toast.show{ opacity: 1; transform: translate(-50%, 0); }
+
+  #loader{ position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: #10151b; color: #8d9aa8;
+    font-size: 13px; letter-spacing: .12em; transition: opacity .6s ease; }
+  #loader.done{ opacity: 0; pointer-events: none; }
+  #loader .spin{ width: 30px; height: 30px; margin: 0 auto 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.12); border-top-color: var(--accent); animation: rot 0.9s linear infinite; }
+  @keyframes rot{ to{ transform: rotate(360deg); } }
+
+  @media (max-width: 1080px){
+    .panel.left{ width: 236px; font-size: 12px; }
+    .panel.right{ width: 268px; }
+    .brand-title{ font-size: 16px; }
+    .hint{ display: none; }
+  }
+  @media (max-width: 820px){
+    .panel.left{ width: 200px; padding: 10px; }
+    .panel.right{ width: 230px; padding: 10px; }
+    .steps li{ padding: 3px 5px; font-size: 11.5px; }
+    .io-grid{ grid-template-columns: 1fr; }
+    .metric b{ font-size: 17px; }
+  }
+  @media (max-height: 700px){
+    .hint{ display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="ABB 六轴机器人实训台三维仿真：拖动旋转视角"></canvas>
+
+<aside class="panel left" id="statusPanel">
+  <div class="brand">
+    <div class="brand-title">六轴机器人实训台</div>
+    <div class="brand-sub">ABB IRB 1200 · 抓取 / 搬运 / 码盘</div>
+    <div class="brand-tag">非官方教学仿真</div>
+  </div>
+  <div class="panel-head">
+    <h2>运行状态</h2>
+    <span class="pill idle" id="statePill">待机</span>
+  </div>
+  <ol class="steps" id="stepList"></ol>
+  <div class="divider"></div>
+  <div class="panel-head" style="margin-bottom:6px"><h2>传感器 / IO</h2></div>
+  <div class="io-grid" id="ioGrid"></div>
+  <div class="divider"></div>
+  <div class="metrics">
+    <div class="metric"><label>抓取计数</label><b id="countVal">000</b></div>
+    <div class="metric"><label>运行时间</label><b id="runtimeVal">00:00.0</b></div>
+  </div>
+</aside>
+
+<aside class="panel right" id="controlPanel">
+  <div class="panel-head">
+    <h2>控制面板</h2>
+    <span class="pill idle" id="modePill">自动</span>
+  </div>
+  <div class="btn-grid">
+    <button class="btn start" id="btnStart" type="button">▶ 启动</button>
+    <button class="btn pause" id="btnPause" type="button">⏸ 暂停</button>
+    <button class="btn reset" id="btnReset" type="button">↺ 复位</button>
+  </div>
+  <button class="estop" id="btnEstop" type="button"><span class="mushroom"></span><span id="estopLabel">急 停</span></button>
+
+  <div class="row">
+    <span>单步模式</span>
+    <label class="switch"><input type="checkbox" id="chkSingle"><i></i></label>
+  </div>
+  <div class="row slider-row">
+    <span>速度</span>
+    <input type="range" id="rngSpeed" min="0.5" max="2" step="0.1" value="1">
+    <b id="speedVal">1.0×</b>
+  </div>
+
+  <div class="seg" id="modeSeg">
+    <button type="button" data-mode="auto" class="on">自动模式</button>
+    <button type="button" data-mode="manual">手动模式</button>
+  </div>
+
+  <div class="manual off" id="manualBlock">
+    <div class="manual-head"><span>手动关节 (J1–J6)</span><small id="manualHint">切换到手动后可拖动</small></div>
+    <div id="jointRows"></div>
+  </div>
+</aside>
+
+<div class="hint">左键拖动旋转 · 滚轮缩放 · 右键拖动平移 · 双击复位视角</div>
+<div id="toast"></div>
+<div id="loader"><div><div class="spin"></div>正在构建实训台场景</div></div>
+
+<script>/*__LIB__*/</script>
+<script>/*__APP__*/</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "threejs-scene": {
+      "commit": "abb53d2322de84e18c644c4fb43bbddd2cb6ca7e",
+      "computedHash": "a58bb8062356c2b7e96bb1e69d4b49fa3073dcebf6859928c41190cce472b758",
+      "skillPath": "skills/threejs-scene/SKILL.md",
+      "source": "Moh4696/open-3d-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

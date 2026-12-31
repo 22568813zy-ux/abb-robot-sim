@@ -1,0 +1,11 @@
+{
+  "name": "abb-workcell",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "dependencies": {
+    "esbuild": "^0.24.0",
+    "puppeteer-core": "^23.11.1",
+    "three": "^0.169.0"
+  }
+}
