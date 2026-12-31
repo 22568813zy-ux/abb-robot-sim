@@ -20,9 +20,12 @@ const libRes = await build({
 let lib = libRes.outputFiles[0].text;
 const app = readFileSync(join(here, 'src/app.js'), 'utf8');
 const tpl = readFileSync(join(here, 'src/template.html'), 'utf8');
+// 蓝色校徽原图（裁剪为圆形透明 PNG）内嵌进单文件
+const badgeUri = 'data:image/png;base64,' + readFileSync(join(here, 'src/badge.png')).toString('base64');
 
 const safe = (s) => s.replace(/<\/script/gi, '<\\/script');
 const html = tpl
+  .replace('/*__BADGE__*/', () => badgeUri)
   .replace('/*__LIB__*/', () => safe(lib))
   .replace('/*__APP__*/', () => safe(app));
 writeFileSync(outFile, html);

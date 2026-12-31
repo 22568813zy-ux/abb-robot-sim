@@ -134,6 +134,21 @@
   .switch input:checked + i{ background: #2f8f5b; }
   .switch input:checked + i::before{ transform: translateX(16px); }
 
+  /* 料筒上料 / 推料 / 柜门 */
+  .feed-sec{ margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); }
+  .feed-grid{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .fbtn{ appearance: none; border: 1px solid rgba(255,255,255,.13); border-radius: 8px; height: 38px; padding: 0 3px; cursor: pointer; color: #dbe5ee;
+    background: rgba(255,255,255,.055); font-family: var(--font); font-size: 11.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 3px;
+    transition: background .15s, border-color .15s, transform .08s; white-space: nowrap; }
+  .fbtn:hover{ background: rgba(255,255,255,.11); }
+  .fbtn:active{ transform: translateY(1px); }
+  .fbtn .cnt{ font-style: normal; font-size: 10.5px; font-weight: 700; color: #06131f; background: #8fb7dd; border-radius: 8px; padding: 1px 5px; min-width: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  .fbtn.sel{ border-color: var(--accent); background: rgba(77,163,255,.2); color: #fff; }
+  .fbtn.sel .cnt{ background: var(--accent); color: #04121f; }
+  .btn.pushbtn{ width: 100%; margin-top: 7px; height: 38px; background: linear-gradient(180deg, #3c7cab, #295a80); border-color: rgba(120,190,255,.35); letter-spacing: .16em; }
+  .btn.doorbtn{ width: 100%; margin-top: 10px; height: 38px; background: linear-gradient(180deg, #4b6a8a, #34495f); border-color: rgba(150,190,230,.35); letter-spacing: .04em; }
+  .btn.doorbtn.on{ background: linear-gradient(180deg, #5f86ad, #42627f); box-shadow: 0 0 0 2px rgba(150,200,245,.4) inset; }
+
   .seg{ display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-top: 10px; background: rgba(255,255,255,.06); border-radius: 9px; padding: 3px; }
   .seg button{ appearance: none; border: 0; border-radius: 7px; background: transparent; color: #93a1af; font-family: var(--font); font-size: 12.5px; font-weight: 600;
     height: 31px; cursor: pointer; transition: background .15s, color .15s; }
@@ -230,10 +245,22 @@
     <b id="speedVal">1.0×</b>
   </div>
 
+  <div class="feed-sec" id="feedSec">
+    <div class="manual-head"><span>料筒上料 / 推料</span><small id="selTypeHint">当前料型：圆形</small></div>
+    <div class="feed-grid">
+      <button class="fbtn sel" type="button" data-add="round">放圆形<em class="cnt">4</em></button>
+      <button class="fbtn" type="button" data-add="square">放方形<em class="cnt">4</em></button>
+      <button class="fbtn" type="button" data-add="hex">放六边形<em class="cnt">4</em></button>
+    </div>
+    <button class="btn pushbtn" type="button" id="btnPush">推 料</button>
+  </div>
+
   <div class="seg" id="modeSeg">
     <button type="button" data-mode="auto" class="on">自动模式</button>
     <button type="button" data-mode="manual">手动模式</button>
   </div>
+
+  <button class="btn doorbtn" type="button" id="btnDoors">🚪 打开柜门</button>
 
   <div class="manual off" id="manualBlock">
     <div class="manual-head"><span>手动关节 (J1–J6)</span><small id="manualHint">切换到手动后可拖动</small></div>
@@ -245,6 +272,7 @@
 <div id="toast"></div>
 <div id="loader"><div><div class="spin"></div>正在构建实训台场景</div></div>
 
+<img id="badgeSrc" alt="" hidden src="/*__BADGE__*/">
 <script>/*__LIB__*/</script>
 <script>/*__APP__*/</script>
 </body>
