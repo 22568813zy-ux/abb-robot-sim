@@ -6,7 +6,7 @@ const p=await b.newPage();await p.setOfflineMode(true);let errors=[]
 p.on('pageerror',e=>{console.log(e.message,e.stack?.slice(0,280));errors.push(e.message)})
 p.on('console',m=>{if(m.type()==='error'){console.log(m.text().slice(0,500));errors.push(m.text().slice(0,100))}})
 const url=new URL('../abb-robot-workcell.html',import.meta.url)
-await p.goto(url.href+'?test=1');await p.waitForFunction(()=>window.__ready)
+await p.goto(url.href+'?program=weld&test=1');await p.waitForFunction(()=>window.__ready)
 console.log(await p.evaluate(()=>{
  const a=__app,{W,M,film,RJ}=a,button=id=>document.getElementById(id).click()
  const assert=(v,label)=>{if(!v)throw Error([label,W.tool,W.phase,W.action,M.runtime,W.cursor,M.step].join('/'))}
@@ -66,7 +66,7 @@ console.log(await p.evaluate(()=>{
  until(()=>!M.running);assert(W.tool==='torch'&&M.placed.length===1,'finish sorting then tool')
  assert(minTable>.02&&minSlope>.0218&&minPost>.05&&slotGap>.004,"distance "+JSON.stringify({minTable,minSlope,minPost,slotGap}));return {logs,minTable,minSlope,minPost,slotGap,check}
 }))
-await p.goto(url.href);await p.waitForFunction(()=>window.__ready)
+await p.goto(url.href+'?program=weld');await p.waitForFunction(()=>window.__ready)
 await p.click('#btnStart');await new Promise(r=>setTimeout(r,950));await p.click('#btnPause')
 assert.ok(await p.evaluate(()=>__app.M.runtime>0&&!__app.M.running))
 await p.click('#btnStart');await p.waitForFunction(()=>__app.W.flash.visible,{timeout:30000})

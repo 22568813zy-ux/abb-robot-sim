@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <link rel="icon" href="data:,">
-<title>ABB 六轴机器人实训台 · 磁吸换枪与轮廓点焊 · 正式版 v4.4.1</title>
+<title>ABB 六轴机器人实训台 · 磁吸换枪与轮廓点焊 · 锥尖定点变姿 · 正式版 v4.5.0</title>
 <style>
   :root{
     --panel: rgba(12, 17, 24, .84);
@@ -204,7 +204,7 @@
   #bayViews button {font:12px var(--font);cursor:pointer;border-radius:6px;background:none;color:#d7e3ea;border:none;padding:7px min(1.6vw,16px)}
   #bayViews button.selected,#bayViews button:hover{background:#37516b;color:#fff}
   [hidden]{display:none!important}
-</style>
+#weldPanel .row[hidden]{display:none!important} #weldPanel #pattern{min-width:140px} #weldPanel #operation{font-size:12px} #progressW{white-space:nowrap;color:#80e2c7}</style>
 <style>
 #angles, #match header{display:flex;align-items:center;gap:6px;background:#141d27f5;color:#f2f6fa;padding:6px;border:1px solid #ffffff26;border-radius:12px;box-shadow:0 5px 18px #0e1a2524}
 #angles{position:fixed;z-index:7;top:14px;left:50%;transform:translateX(-50%)}
@@ -284,7 +284,7 @@ body:not(.welding) #toolHud,body.inspecting #toolHud,body.welding:not(.focus) #t
 <aside class="panel left" id="statusPanel">
   <div class="brand">
     <div class="brand-title">六轴机器人实训台</div>
-    <div class="brand-sub">ABB IRB 1200 · 正式版 v4.4.1</div>
+    <div class="brand-sub">ABB IRB 1200 · 锥尖定点变姿 · 正式版 v4.5.0</div>
     <div class="brand-tag">非官方教学仿真</div>
   </div>
   <div class="panel-head">
@@ -308,7 +308,7 @@ body:not(.welding) #toolHud,body.inspecting #toolHud,body.welding:not(.focus) #t
     <span class="pill idle" id="modePill">自动</span>
   </div>
   <div class="seg" id="program">
-    <button id="programWeld" type="button">磁吸点焊</button><button id="programVideo" type="button">空爪轨迹</button>
+    <button id="programWeld" type="button">焊枪演示</button><button id="programVideo" type="button">空爪轨迹</button>
     <button id="programSort" type="button">三形状码盘</button>
   </div>
   <div id="exchange">
@@ -316,8 +316,8 @@ body:not(.welding) #toolHud,body.inspecting #toolHud,body.welding:not(.focus) #t
  <div class="swap"><button id="getHand">换夹爪</button><button id="getTorch">换点焊枪</button></div>
 </div>
 <div id="weldPanel">
- <div class="row"><span>焊接轮廓</span><select id="pattern"><option value="all">四片依次</option><option value="0">圆形</option><option value="1">方形</option><option value="2">三角形</option><option value="3">六边形</option></select></div>
- <div class="row"><span>每片点数</span><select id="density"><option>12</option><option>24</option><option>36</option></select></div>
+ <div class="row"><span>焊枪动作</span><select id="pattern"><option value="tcp">锥尖定点 360°</option><option value="all">四片依次</option><option value="0">圆形</option><option value="1">方形</option><option value="2">三角形</option><option value="3">六边形</option></select></div>
+ <div class="row" id="pivotOptions"><span>倾角 14°</span><label><input type="checkbox" id="repeatPivot"> 连续绕转</label></div><div class="row"><span>每片点数</span><select id="density"><option>12</option><option>24</option><option>36</option></select></div>
  <div class="row"><span id="operation">等待启动</span><b id="progressW"></b></div>
  <progress id="weldBar" value="0" max="48"></progress>
  <div class="row"><label><input type="checkbox" id="track" checked> 智能跟镜</label><button id="lookAtTip">查看针尖</button></div>
