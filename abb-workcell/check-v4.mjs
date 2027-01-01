@@ -73,9 +73,9 @@ try {
           grasp=true;
         }
         if(M.step===7||M.step===8) {
-          const p=RJ.fingerL.position.clone().set(0,.086,0);
+          const p=RJ.fingerL.position.clone().set(0,.1776,0);
           RJ.fingerL.localToWorld(p);
-          min=Math.min(min,p.y-.89);
+          min=Math.min(min,p.y-.925);
         }
         if(M.placed.length===n+1)break;
       }

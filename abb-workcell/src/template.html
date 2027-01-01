@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <link rel="icon" href="data:,">
-<title>ABB 六轴机器人实训台 · 网页仿真</title>
+<title>ABB 六轴机器人实训台 · 正式版 v4.3.0</title>
 <style>
   :root{
     --panel: rgba(12, 17, 24, .84);
@@ -170,7 +170,7 @@
     padding: 7px 14px; border-radius: 999px; background: rgba(12, 17, 24, .62); border: 1px solid var(--line); color: #b6c2ce;
     font-size: 11.5px; letter-spacing: .04em; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); white-space: nowrap; }
 
-  #toast{ position: fixed; left: 50%; top: 20px; transform: translate(-50%, -12px); z-index: 9; pointer-events: none; opacity: 0;
+  #toast{ position: fixed; left: 50%; top: 75px; transform: translate(-50%, -12px); z-index: 9; pointer-events: none; opacity: 0;
     padding: 9px 18px; border-radius: 10px; background: rgba(20, 26, 34, .92); border: 1px solid rgba(255, 176, 32, .4); color: #ffd58a;
     font-size: 12.5px; letter-spacing: .03em; box-shadow: 0 10px 30px rgba(0,0,0,.4); transition: opacity .2s, transform .2s; }
   #toast.show{ opacity: 1; transform: translate(-50%, 0); }
@@ -205,14 +205,59 @@
   #bayViews button.selected,#bayViews button:hover{background:#37516b;color:#fff}
   [hidden]{display:none!important}
 </style>
+<style>
+#angles, #match header{display:flex;align-items:center;gap:6px;background:#141d27f5;color:#f2f6fa;padding:6px;border:1px solid #ffffff26;border-radius:12px;box-shadow:0 5px 18px #0e1a2524}
+#angles{position:fixed;z-index:7;top:14px;left:50%;transform:translateX(-50%)}
+#angles button,#angles select,#match button{white-space:nowrap;color:#e9f1fa;background:#263342;border:1px solid #354554;border-radius:7px;font:13px var(--font);height:32px;padding:0 10px;cursor:pointer}
+#angles select{color:#8ee0d4}
+#angles button:hover,#match button:hover{background:#37485a}
+#angles #compare,#match #live{color:#0a2825;background:#85dbcf}
+body.focus #toast{top:auto;bottom:14px}
+body.focus .panel,body.inspecting #angles,body.focus .hint{display:none}
+#match{margin:auto;width:min(96vw,2000px);max-width:100vw;max-height:96dvh;background:#111b26;color:#fff;border:1px solid #364450;border-radius:14px;padding:12px}
+#match::backdrop{background:#0a1119bc}
+#match header{border:0;box-shadow:none;justify-content:center;flex-wrap:wrap}
+#match strong{font:600 15px var(--font);margin:0 12px}
+#match section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#match figure{margin:0;background:#202c39;border-radius:8px;overflow:hidden}
+#match figcaption{padding:10px 12px;font-size:13px;color:#c6d1dc}
+#match img{display:block;width:100%;max-height:calc(96dvh - 130px);object-fit:contain}
+@media(max-width:980px){
+body:not(.focus) .panel{top:70px;max-height:calc(100dvh - 84px)}
+#angles{top:8px}
+}
+@media(max-width:650px){
+#angles{gap:4px;padding:5px}
+#angles button,#angles select{padding:0 6px;font-size:12px}
+body:not(.focus) .panel.left{display:none}
+body:not(.focus) .panel.right{width:min(96vw,360px);bottom:8px;top:auto;max-height:42dvh;right:2vw}
+#match section{grid-template-columns:minmax(0,1fr)}
+#match img{max-height:33dvh}
+#match strong{margin:0;font-size:13px}
+#match button{padding:0 6px;font-size:12px}
+}
+</style>
 </head>
 <body>
+<nav id="angles" aria-label="观察视角">
+<select id="viewSelect" aria-label="切换机位">
+<option value="overview">操作全景</option><option value="front">正面全台</option><option value="side">台阶架一侧</option><option value="station">输送带出口</option><option value="tools">中央工位近景</option><option value="left">推料台一侧</option><option value="back">背面全台</option>
+</select>
+<button id="switchPanel">收起面板</button>
+<button id="compare" hidden>实拍对照</button>
+</nav>
+<dialog id="match" aria-label="实拍与确认稿对照">
+<header><button id="previous" aria-label="上一张">‹</button><strong id="refTitle"></strong><button id="next" aria-label="下一张">›</button><button id="live">切到此机位</button><button id="closeMatch">关闭</button></header>
+<section><figure><figcaption>实拍照片</figcaption><img id="realPhoto" alt="实机"></figure><figure><figcaption>确认稿 03 · 固定姿态</figcaption><img id="approved" alt="确认原图"></figure></section>
+</dialog>
+<script type="application/json" id="photos">/*__PHOTOS__*/</script>
+
 <canvas id="gl" tabindex="0" aria-label="ABB 六轴机器人实训台三维仿真：拖动旋转视角"></canvas>
 
 <aside class="panel left" id="statusPanel">
   <div class="brand">
     <div class="brand-title">六轴机器人实训台</div>
-    <div class="brand-sub">ABB IRB 1200 · 空爪轨迹 / 抓取码盘</div>
+    <div class="brand-sub">ABB IRB 1200 · v4.3.0</div>
     <div class="brand-tag">非官方教学仿真</div>
   </div>
   <div class="panel-head">

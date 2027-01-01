@@ -37,9 +37,12 @@ try {
     }
     check(!m.running && m.runtime===51.803,'end');
     const slider=document.getElementById('videoTime');
-    for(const [time,x] of [[21,-.44],[28,-.16],[35,-.44],[42,-.16],[50,-.44]]){
+    const center=a.scene.getObjectByName('padOrigin').getWorldPosition(a.camera.position.clone());
+    for(const [time,x,z] of [[21,-.44,.321],[28,center.x,center.z],[35,-.44,.321],[42,center.x,center.z],[50,-.44,.321]]){
       slider.value=time;slider.dispatchEvent(new Event('input'));
-      check(Math.abs(a.RJ.j6.localToWorld(a.RJ.tcp.clone()).x-x)<.002,'seek '+time);
+      const tcp=a.RJ.j6.localToWorld(a.RJ.tcp.clone());
+      check(Math.hypot(tcp.x-x,tcp.z-z)<.002,'seek '+time);
+      if(x===center.x)check(tcp.y>center.y+.01,'slide height');
     }
     click('btnInspect');a.advance(1);
     check(a.DOORS.interior.visible && document.getElementById('cabinetAtlas').naturalWidth===1536,'cabinet');
