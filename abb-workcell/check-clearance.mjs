@@ -5,7 +5,7 @@ const browser=await puppeteer.launch({headless:true,executablePath:process.env.C
 try{
 const p=await browser.newPage();
 await p.setOfflineMode(true);
-await p.goto(new URL('../abb-robot-workcell.html?test=1',import.meta.url).href);
+await p.goto(new URL('../abb-robot-workcell.html?program=video&test=1',import.meta.url).href);
 await p.waitForFunction(()=>window.__ready);
 const report=await p.evaluate(()=>{
  const a=__app,{RJ,M,CONFIG,scene}=a;

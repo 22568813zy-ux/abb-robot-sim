@@ -10,7 +10,7 @@ try {
   const p = await browser.newPage(), errors=[];
   p.on('pageerror',e=>errors.push(String(e)));
   p.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
-  await p.goto(new URL('../abb-robot-workcell.html?test=1',import.meta.url).href);
+  await p.goto(new URL('../abb-robot-workcell.html?program=video&test=1',import.meta.url).href);
   await p.waitForFunction(()=>window.__ready);
   const report=await p.evaluate(()=>{
     const a=window.__app, {FEEDER:f,CONFIG,M,TYPES}=a;

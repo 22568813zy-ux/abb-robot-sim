@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <link rel="icon" href="data:,">
-<title>ABB 六轴机器人实训台 · 正式版 v4.3.0</title>
+<title>ABB 六轴机器人实训台 · 磁吸换枪与轮廓点焊 · 正式版 v4.4.1</title>
 <style>
   :root{
     --panel: rgba(12, 17, 24, .84);
@@ -237,11 +237,38 @@ body:not(.focus) .panel.right{width:min(96vw,360px);bottom:8px;top:auto;max-heig
 #match button{padding:0 6px;font-size:12px}
 }
 </style>
-</head>
+<style>#program{grid-template-columns:repeat(3,1fr);gap:1px}
+#program button{padding:5px 2px;font-size:12px}
+#programWeld.on{background:#147968}
+#exchange,#weldPanel{font-size:13px}
+#toolState,#progressW{color:#79e8cd;font-variant-numeric:tabular-nums}
+.swap{display:flex;gap:7px;margin:8px 0}
+.swap button,#weldPanel button,#weldPanel select{background:#253444;color:#e5f4ff;border:1px solid #485869;border-radius:7px;padding:5px 10px;font:12px var(--font);cursor:pointer}
+.swap button{flex:1;padding:8px}
+.swap button:hover,#weldPanel button:hover{border-color:#7be4d4}
+.swap .loaded{background:#163f3c;border-color:#45af98;color:#99f3da}
+.swap .requested{border-color:#fcb55d;color:#ffd69c}
+#weldPanel{padding:1px 0 9px;border-top:1px solid var(--line)}
+#weldPanel progress{accent-color:#54dcbe;width:100%;height:6px;display:block;margin:8px 0}
+#weldPanel input{accent-color:#54dcbe;vertical-align:middle}
+#weldPanel select{min-width:98px}
+#weldPanel select:disabled{opacity:.6}
+body.welding #manualBlock,body.welding #modeSeg{display:none}
+body.welding .steps li.active{border-left-color:#43d8b1;background:linear-gradient(90deg,#1d796958,transparent)}
+body.welding .steps li.active .num{background:#219980}
+body.welding .hint{display:none}
+#toolHud{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:6;display:flex;align-items:center;gap:10px;background:#101c29ed;box-shadow:0 3px 18px #0003;padding:8px 13px;border-radius:12px;color:white;font-size:13px;white-space:nowrap}
+#toolHud b{color:#89f0d5}
+#toolHud button{border:0;padding:6px 10px;background:#347861;color:white;border-radius:6px;cursor:pointer}
+#toolHud #fastStop{background:#ad3239}
+body:not(.welding) #toolHud,body.inspecting #toolHud,body.welding:not(.focus) #toolHud button{display:none}
+@media(max-width:980px){#toolHud{bottom:6px}#program button{font-size:11px}}
+@media(max-width:650px){body.welding:not(.focus) #toolHud{top:63px;bottom:auto}#toolHud{gap:4px;font-size:11px;padding:6px}#toolHud button{padding:5px}body.welding:not(.focus) .panel.right{max-height:44dvh}#program button{font-size:12px}}
+</style></head>
 <body>
 <nav id="angles" aria-label="观察视角">
 <select id="viewSelect" aria-label="切换机位">
-<option value="overview">操作全景</option><option value="front">正面全台</option><option value="side">台阶架一侧</option><option value="station">输送带出口</option><option value="tools">中央工位近景</option><option value="left">推料台一侧</option><option value="back">背面全台</option>
+<option value="dock">磁吸工具台</option><option value="plate">折面工件台</option><option value="closeTip">针尖特写</option><option value="overview">操作全景</option><option value="front">正面全台</option><option value="side">台阶架一侧</option><option value="station">输送带出口</option><option value="tools">中央工位近景</option><option value="left">推料台一侧</option><option value="back">背面全台</option>
 </select>
 <button id="switchPanel">收起面板</button>
 <button id="compare" hidden>实拍对照</button>
@@ -257,7 +284,7 @@ body:not(.focus) .panel.right{width:min(96vw,360px);bottom:8px;top:auto;max-heig
 <aside class="panel left" id="statusPanel">
   <div class="brand">
     <div class="brand-title">六轴机器人实训台</div>
-    <div class="brand-sub">ABB IRB 1200 · v4.3.0</div>
+    <div class="brand-sub">ABB IRB 1200 · 正式版 v4.4.1</div>
     <div class="brand-tag">非官方教学仿真</div>
   </div>
   <div class="panel-head">
@@ -270,7 +297,7 @@ body:not(.focus) .panel.right{width:min(96vw,360px);bottom:8px;top:auto;max-heig
   <div class="io-grid" id="ioGrid"></div>
   <div class="divider"></div>
   <div class="metrics">
-    <div class="metric"><label>抓取计数</label><b id="countVal">000</b></div>
+    <div class="metric"><label id="countLabel">抓取计数</label><b id="countVal">000</b></div>
     <div class="metric"><label>运行时间</label><b id="runtimeVal">00:00.0</b></div>
   </div>
 </aside>
@@ -281,10 +308,21 @@ body:not(.focus) .panel.right{width:min(96vw,360px);bottom:8px;top:auto;max-heig
     <span class="pill idle" id="modePill">自动</span>
   </div>
   <div class="seg" id="program">
-    <button id="programVideo" type="button">实拍空爪轨迹</button>
+    <button id="programWeld" type="button">磁吸点焊</button><button id="programVideo" type="button">空爪轨迹</button>
     <button id="programSort" type="button">三形状码盘</button>
   </div>
-  <div id="filmTools">
+  <div id="exchange">
+ <div class="row"><span>磁吸快换</span><b id="toolState"></b></div>
+ <div class="swap"><button id="getHand">换夹爪</button><button id="getTorch">换点焊枪</button></div>
+</div>
+<div id="weldPanel">
+ <div class="row"><span>焊接轮廓</span><select id="pattern"><option value="all">四片依次</option><option value="0">圆形</option><option value="1">方形</option><option value="2">三角形</option><option value="3">六边形</option></select></div>
+ <div class="row"><span>每片点数</span><select id="density"><option>12</option><option>24</option><option>36</option></select></div>
+ <div class="row"><span id="operation">等待启动</span><b id="progressW"></b></div>
+ <progress id="weldBar" value="0" max="48"></progress>
+ <div class="row"><label><input type="checkbox" id="track" checked> 智能跟镜</label><button id="lookAtTip">查看针尖</button></div>
+</div>
+<div id="filmTools">
     <div class="row"><span>视频进度</span><b id="filmLabel"></b></div>
     <input aria-label="定位实拍轨迹时间" id="videoTime" type="range" min="0" max="51.803" step="0.001" style="width:100%">
     <button type="button" class="btn doorbtn" id="filmView">实拍观察角度</button>
@@ -336,7 +374,7 @@ body:not(.focus) .panel.right{width:min(96vw,360px);bottom:8px;top:auto;max-heig
   <button data-bay="exit">退出特写</button>
 </nav>
 <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · 双击复位 · 可直接点击 3D 触摸屏和操作台按钮</div>
-<div id="toast"></div>
+<div id="toolHud"><b id="hudTool"></b><span id="hudAction"></span><button id="fastPlay">启动</button><button id="fastSwap">换枪</button><button id="fastStop">急停</button></div><div id="toast"></div>
 <div id="loader"><div><div class="spin"></div>正在构建实训台场景</div></div>
 
 <img id="driveAtlas" alt="" hidden src="/*__DRIVE__*/">

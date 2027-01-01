@@ -136,7 +136,7 @@ function solveIK(x, y, z, j4 = 0, j6 = 0) {
   const j2 = alpha - beta;
   const j5 = Math.PI - j2 - j3;                                // 保证工具朝下
   const r2d = 180 / Math.PI;
-  return [j1 * r2d, j2 * r2d, j3 * r2d, j4, j5 * r2d, j6].map((v) => Math.round(v * 100) / 100);
+  return [j1 * r2d, j2 * r2d, j3 * r2d, j4, j5 * r2d, j6]; // 运动计算保留全精度，避免释放前压入料位底面。
 }
 
 /* ---- 关键点位（改 CONFIG 后自动更新） ---- */
@@ -492,13 +492,13 @@ let shadowState = '', frameState = '';
 renderer.shadowMap.autoUpdate = false;
 function renderScene(force = true) {
   // 光源与机台都不随观察者转动。仅在投影物变化时更新深度图。
-  const state = [quality, film.enabled, DOORS.L.k, DOORS.R.k, M.gripper, ...M.angles,
+  const state = [quality,W.enabled,W.tool,film.enabled, DOORS.L.k, DOORS.R.k, M.gripper, ...M.angles,
     M.part?.z, M.part?.state, M.push?.type, M.push?.ext, M.placed.length, M.estop,
     ...TYPES.map(t => M.tubes[t].blocks.map(b => b.mesh.position.y).join(','))].join('/');
   if (state !== shadowState) renderer.shadowMap.needsUpdate = true;
   shadowState = state;
   // 静止时不重复提交相同的画面。相机、屏幕、门、工件或画布变化仍会立即重绘。
-  const signature=[state, schoolDecalTex.version, pendTex.version, camera.fov, canvas.width, canvas.height, hmiTex.version,
+  const signature=[state,W.marks.length,W.flash.visible?W.pulse:0, schoolDecalTex.version, pendTex.version, camera.fov, canvas.width, canvas.height, hmiTex.version,
     M.mode, M.running, M.started, M.beltScroll, M.part?.shape, M.selType,
     ...camera.position.toArray().map(x=>x.toFixed(7)),
     ...controls.target.toArray().map(x=>x.toFixed(7))].join('/');
@@ -2471,7 +2471,7 @@ function graspOffset() {
   return jawContact[type || 'round'];
 }
 function applyGripper() {
-  const off = film.enabled ? .032 : lerp(FINGER_OPEN, graspOffset(), M.gripper);
+  const off = (film.enabled||W.enabled) ? .032 : lerp(FINGER_OPEN, graspOffset(), M.gripper);
   RJ.fingerL.position.x = -off;
   RJ.fingerR.position.x = off;
 }
@@ -2492,7 +2492,7 @@ function getTcpWorld(target = _tcpWorld) {
     vec3 nRack=inverseTransformDirection(normal,viewMatrix);
     vec3 rayRack=reflect(normalize(surfacePoint-cameraPosition),nRack);
     float glint=1.-smoothstep(.02,.55,abs(rayRack.x+.24*rayRack.z+.41*surfacePoint.z));
-    float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))))-.5;
+    float grooves=dot(surfacePoint,vec3(74.,397.,551.)); float grain=.29*sin(grooves*6.283185)*(1.-smoothstep(.08,.48,fwidth(grooves)));
     float base=.55+.45*smoothstep(.76,.82,surfacePoint.y);
     float albedo=abs(nRack.y);
     outgoingLight=(outgoingLight*mix(.8,.69,albedo)+vec3(.94,.96,1.)*(.14+.165*glint+.105*grain))*base;
@@ -3014,8 +3014,388 @@ const partMat = MAT.blockMetal;
    6. 工艺流程状态机
    ===================================================================== */
 // 实拍 b63cc0f4…，51.803 s。单机位只提供画面与时间，点位为模型坐标，非控制器程序。
+// 点焊试用程序。长度为模型单位，时间为演示节拍，不下发到控制器。
+const W={
+ enabled:!['sort','video'].includes(params.get('program')),
+ tool:'hand',pending:null,queue:[],job:null,marks:[],phase:'idle',done:false,
+ steps:['夹爪对准左槽','放下夹爪','吸合点焊枪','移向折面板','圆形轮廓','方形轮廓','三角形轮廓','六边形轮廓','抬针停留','保留焊枪'],
+ labels:['圆形','方形','三角形','六边形'], plan:[],tracking:false,version:0
+};
+const dockHand=[-.153,1.0005,.391,0,0],dockTorch=[-.013,1.0015,.397,0,0];
+const throat=[-.153,1.003,.540,0,0],ready=[-.153,1.135,.540,0,0],aboveTorch=[-.013,1.294,.397,0,0];
+const bendQ=(a,b)=>new Quaternion().setFromAxisAngle(new Vector3(0,0,1),a)
+ .multiply(new Quaternion().setFromAxisAngle(new Vector3(0,1,0),b)).multiply(new Quaternion().setFromAxisAngle(new Vector3(1,0,0),Math.PI));
+function solveWeld(p){
+ const [x,y,z,a,b]=p,orientation=bendQ(a,b);
+ const wrist=new Vector3(0,-R.wristToFlange,0).applyQuaternion(orientation).add(new Vector3(x,y,z));
+ const radial=Math.hypot(wrist.x,wrist.z),up=wrist.y-ROBOT_Y-R.shoulderY;
+ const j1=Math.atan2(wrist.x,wrist.z),c=(radial*radial+up*up-R.L1**2-R.L2**2)/(2*R.L1*R.L2);
+ if(Math.abs(c)>1.00001)throw Error('点位超出臂展 '+p);
+ const j3=Math.acos(clamp(c,-1,1)),j2=Math.atan2(radial,up)-Math.atan2(R.L2*Math.sin(j3),R.L1+R.L2*Math.cos(j3));
+ const rel=new Matrix4().makeRotationX(-j2-j3).multiply(new Matrix4().makeRotationY(-j1)).multiply(new Matrix4().makeRotationFromQuaternion(orientation)).elements;
+ const j4=Math.atan2(rel[4],rel[6]),j5=Math.acos(clamp(rel[5],-1,1)),j6=Math.atan2(rel[1],-rel[9]);
+ return [j1,j2,j3,j4,j5,j6].map(x=>x/DEG);
+}
+function mount(tool){
+ const {hand,quick,stand}=W;
+ if(tool==='hand'){RJ.j6.add(hand);hand.position.set(0,0,0);hand.rotation.set(0,0,0)}
+ else{world.add(hand);hand.position.set(...dockHand.slice(0,3));hand.rotation.set(Math.PI,0,0)}
+ if(tool==='torch'){RJ.j6.add(quick);quick.position.set(0,.0745,0);quick.rotation.set(Math.PI,0,0)}
+ else{stand.add(quick);quick.position.set(.072,.927,0);quick.rotation.set(0,0,0)}
+ W.tool=tool;W.version++;uiDirty=true;frameState='';
+}
+function resetDots(){
+ for(const dot of W.marks)dot.removeFromParent();
+ W.marks.length=0;W.flash.visible=false;W.done=false;W.cursor=0;W.activePoint=null;M.count=0;
+ W.plan=contours();
+}
+function contours(){
+ const pattern=$('pattern').value,count=+$('density').value,plan=[];
+ const make=(shape,uv)=>{
+   const slope=shape>1?.397:0,base=shape>1?W.wing:W.fixture;
+   const h=shape===0?.02223:.022;
+   const pts=uv.map(([x,z],i)=>({shape,i,tip:base.localToWorld(new Vector3(x,h+(shape<2?.954:0),z)),angle:slope}));
+   if(pattern==='all'||+pattern===shape)plan.push(...pts);
+ };
+ function sides(vertices,quota){
+   return vertices.flatMap(([x,z],i)=>{
+     const [u,v]=vertices[(i+1)%vertices.length],n=quota[i]*count/12;
+     return Array.from({length:n},(_,j)=>[lerp(x,u,j/n),lerp(z,v,j/n)]);
+   })
+ }
+ // 点阵贴着上沿内侧，三角形按三边长度分配点数，保留每个顶点。
+ make(0,Array.from({length:count},(_,j)=>[-.096+.039*Math.cos(2*Math.PI*j/count),-.068+.039*Math.sin(2*Math.PI*j/count)]));
+ make(1,sides([[-.131,.032],[-.061,.032],[-.061,.102],[-.131,.102]],[3,3,3,3]));
+ make(2,sides([[.056,-.103],[.129,-.103],[.056,-.034]],[4,5,3]));
+ make(3,sides(Array.from({length:6},(_,j)=>[.094+.0445*Math.sin(Math.PI/6+j*Math.PI/3),.062+.0445*Math.cos(Math.PI/6+j*Math.PI/3)]),[2,2,2,2,2,2]));
+ return plan;
+}
+// 焊枪尖端不在腕轴线上，补偿 102 mm 的侧向偏距和工具长度。
+function tipPose(point,lift){
+ const a=point.angle,b=Math.PI/2;
+ const p=point.tip.clone().add(new Vector3(0,lift,0).applyAxisAngle(new Vector3(0,0,1),a))
+ .sub(new Vector3(0,.2155,-.102).applyQuaternion(bendQ(a,b)));
+ return [p.x,p.y,p.z,a,b];
+}
+function flash(pt){
+ W.flash.position.copy(pt.tip);W.flash.rotation.z=pt.angle;W.flash.visible=true;
+ W.flash.translateY(.0009);frameState='';
+}
+function mark(pt){
+ const dot=new Mesh(W.dotGeo,W.dotMat);dot.position.copy(pt.tip);dot.rotation.z=pt.angle;
+ dot.translateY(.00032);world.add(dot);W.marks.push(dot);
+ W.cursor++;M.count=W.cursor;W.flash.visible=false;frameState='';uiDirty=true;
+}
+function move(step,text,to,time,end=null,stop=false,begin=null){
+ W.queue.push({step,text,to,time,end,stop,begin});
+}
+function turn(step,text,delay,tool){
+ move(step,text,null,delay,()=>mount(tool),true);
+}
+function liftTool(){
+ const p=(W.queue.at(-1)?.to||W.pose).slice();p[1]=Math.max(p[1],1.288);
+ move(3,'抬高焊枪',p,.68);
+}
+function toRack(){
+ // 先沿当前板面法向撤针，再经过九宫格上方。
+ if(W.activePoint)move(3,'离开工件',tipPose(W.activePoint,.048),.48);
+ liftTool();
+ if(W.pose[0]>.38)move(3,'离开折面板',[.477,1.31,.167,0,1.28],1);
+ if(W.pose[0]>.16)move(3,'回到工具台',[.242,1.31,.386,0,.44],1.05);
+ move(2,'对准右座',aboveTorch,1);
+ W.activePoint=null;
+}
+function swap(target){
+ W.phase='swap';W.target=target;W.done=false;W.flash.visible=false;
+ if(target==='torch'){
+   if(!W.atReady)move(0,'移至左槽前方',ready,1.25);
+   move(0,'降低夹爪',throat,.83);
+   move(0,'从开口滑入',[-.153,1.003,.391,0,0],1.18);
+   move(1,'夹爪落座',dockHand,.24);
+   turn(1,'磁吸盘释放夹爪',.42,'empty');
+   move(2,'磁吸盘抬起',[-.153,1.115,.391,0,0],.69);
+   move(2,'对准右座',[-.013,1.115,.397,0,0],.8);
+   move(2,'下降对接',dockTorch,.86);
+   turn(2,'磁吸盘吸合焊枪',.43,'torch');
+   move(2,'提起焊枪',aboveTorch,1.37);
+ }else{
+   if(!W.atRack)toRack();
+   move(2,'焊枪放回右座',dockTorch,1.48);
+   turn(2,'磁吸盘释放焊枪',.42,'empty');
+   move(1,'磁吸盘抬起',[-.013,1.115,.397,0,0],.72);
+   move(1,'返回夹爪上方',[-.153,1.115,.391,0,0],.84);
+   move(1,'下降对接',dockHand,.83);
+   turn(1,'磁吸盘吸合夹爪',.45,'hand');
+   move(0,'抬离支座',[-.153,1.003,.391,0,0],.24);
+   move(0,'从开口退出',throat,1.16);
+   move(0,'提起夹爪',ready,.84);
+ }
+ W.atReady=false;W.atRack=false;
+}
+function beginDots(){
+ W.phase='work';W.atRack=false;W.atReady=false;W.done=false;
+ const pt=W.plan[W.cursor];
+ if(W.pose[0]<.16){
+    move(3,'转向折面板',[.242,1.31,.386,0,.44],1.22);
+    move(3,'越过九宫格',[.477,1.31,.167,0,1.28],1.26);
+ }else liftTool();
+ move(3,'对准'+W.labels[pt.shape],tipPose(pt,.068),1.28);
+}
+function edge(point,duration,text,along){
+ move(point.shape+4,text,tipPose(point,.009),duration);
+ if(along&&point.shape===0)W.queue[W.queue.length-1].arc=point;
+}
+function pointCycle(){
+ const pt=W.plan[W.cursor],step=pt.shape+4;
+ const last=W.plan[W.cursor-1];
+ const next=tipPose(pt,.009);
+ if(last&&last.shape!==pt.shape&&W.activePoint){
+   const first=W.plan.find(p=>p.shape===last.shape);
+   edge(first,.25,'闭合轮廓',true);
+   move(last.shape+4,'退出上一片',tipPose(first,.062),.53);
+   move(step,'转向'+W.labels[pt.shape],tipPose(pt,.062),.98);
+ }
+ W.activePoint=pt;
+ let travel=.22;
+ if(!last||last.shape!==pt.shape||Math.abs(W.pose[1]-next[1])>.03)travel=.56;
+ edge(pt,travel,'移至第 '+(pt.i+1)+' 点',!!last&&last.shape===pt.shape&&travel===.22);
+ move(step,'落针',tipPose(pt,0),.16);
+ move(step,'点焊停留',null,.24,()=>mark(pt),false,()=>flash(pt));
+ move(step,'抬针',next,.15,null,true);
+}
+function finishDots(){
+ const p=W.plan[W.plan.length-1],first=W.plan.find(v=>v.shape===p.shape);
+ edge(first,.3,'闭合轮廓',true);
+ move(8,'沿板面法向抬针',tipPose(first,.054),.74,()=>{W.activePoint=first});
+ move(9,'保留焊枪',null,.18,()=>{W.done=true;W.phase='idle';W.wantRun=false;M.running=false;M.started=false;W.action='点焊完成 · 保持焊枪';});
+}
+
+function weldReset(){
+ Object.assign(W,{phase:'idle',job:null,wantRun:false,after:null,target:null,exit:null,atReady:true,atRack:false,pose:ready.slice(),action:'等待启动',enabled:true});
+ W.queue.length=0;resetDots();mount('hand');setJointAngles(solveWeld(ready));M.step=0;
+ if(W.cameraReady)weldCamera(true);
+}
+function enterWelding(request){
+ const prev=M.angles.slice();
+ const manual=M.mode==='manual';
+ W.enabled=true;film.enabled=false;M.mode='auto';M.beltOn=false;
+ M.motion=null;M.tween=null;M.runtime=0;M.started=false;M.running=false;M.step=0;M.gripper=0;M.lastShape=null;
+ W.phase='idle';W.atReady=false;W.atRack=false;W.queue.length=0;W.job=null;
+ W.exit=null;W.after=null;W.pending=null;W.wantRun=false;W.target=null;
+ W.action='夹爪就绪';resetDots();mount('hand');
+ for(const type of TYPES)for(const b of M.tubes[type].blocks)b.mesh.visible=false;
+ applyGripper();
+ W.pose=ready.slice();
+ W.phase='approach';
+ // 从旧程序当前位置平稳退到工具台前方。
+ const tcp=RJ.j6.getWorldPosition(new Vector3());
+ if(!manual&&tcp.y<1.296){
+   const high=[tcp.x,1.312,tcp.z,0,0];
+   W.queue.push({step:0,text:'离开原工位',joints:solveWeld(high),time:.9});
+ }
+ W.queue.push({step:0,text:'转向工具台',joints:solveWeld([ready[0],1.312,ready[2],0,0]),time:2.4});
+ W.queue.push({step:0,text:'回到工具台前方',joints:solveWeld(ready),time:.76});
+ W.after=request==='torch'?'torch':null;W.wantRun=request==='run';
+ M.running=M.started=true;uiDirty=true;
+ $('track').checked=true;weldCamera(true);
+}
+function leaveWelding(video){
+ if(W.tool!=='hand'||W.phase!=='idle'){
+   W.exit=video;requestTool('hand',true);return;
+ }
+ leaveNow(video);
+}
+function leaveNow(video){
+ if(video&&W.phase!=='transfer'){
+   W.phase='transfer';W.exit=true;W.after=null;W.wantRun=false;M.running=M.started=true;
+   setView('overview');
+   const start=recordedPath[0].slice(1);
+   for(const [text,x,y,z,time] of [
+     ['抬高夹爪',ready[0],1.14,ready[2],.76],
+     ['转向空爪起点',start[0],1.14,start[2],2.4],
+     ['移至空爪起点',...start,.65]
+   ])W.queue.push({step:0,text,joints:solveIK(x,y,z),time});
+   return;
+ }
+ W.enabled=false;W.exit=null;W.wantRun=false;W.after=null;W.queue.length=0;W.job=null;
+ W.phase='idle';W.action='';W.done=false;resetDots();mount('hand');film.enabled=video;
+ setView('overview');resetAll(true);syncUI(true);
+}
+function requestTool(tool,leaving=false){
+ if(M.estop){showToast('急停中，请先解除急停');return;}
+ if(!W.enabled){
+   if(tool==='hand'){W.pending=null;showToast('当前已经安装夹爪');return;}
+   if(M.part||M.push||M.tween||M.motion){
+     W.pending=tool;showToast(M.mode==='auto'&&!M.running&&!M.tween?'已排队，请点击启动，放稳当前工件后换枪':'已排队，当前工件放稳或回零后换枪');
+     if(M.mode==='manual'&&M.part?.state==='held'){
+       M.mode='auto';M.running=true;M.manualDirty=false;M.started=true;
+       if(!M.motion)enterStep(5);
+     }
+     return;
+   }
+   enterWelding(tool);return;
+ }
+ if(!leaving)W.exit=null;
+ if(W.phase==='transfer'||W.phase==='swap'||W.phase==='approach'){
+   W.after=tool;W.wantRun=false;M.running=M.started=true;uiDirty=true;return;
+ }
+ if(W.tool===tool){
+   W.after=null;
+   if(W.phase==='work'){W.wantRun=true;showToast('已装焊枪，继续当前轮廓');}
+   else showToast(tool==='hand'?'已安装夹爪':'已安装焊枪，点击启动开始点焊');
+   return;
+ }
+ W.wantRun=false;W.after=tool;M.running=M.started=true;
+ if(W.phase==='work'){
+   // 正在落针时先完成本点，空行程可立即撤离。
+   const locked=W.job&&['落针','点焊停留','抬针'].includes(W.job.text);
+   if(!locked){
+     W.queue.length=0;W.job=null;W.phase='idle';W.flash.visible=false;
+     W.activePoint=null;
+   }
+ }
+ uiDirty=true;
+}
+function weldStart(){
+ if(M.estop){showToast('请先解除急停');return;}
+ if(M.running)return;
+ if(W.phase==='idle'&&!W.job&&!W.after){
+   if(W.done||W.cursor===W.plan.length){resetDots();M.runtime=0;}
+   W.wantRun=true;
+ }
+ M.running=M.started=true;uiDirty=true;
+}
+function schedule(){
+ if(W.phase==='transfer'){
+   const request=W.after,exit=W.exit;
+   if(request==='torch'){enterWelding('torch');return}
+   if(exit===null){enterWelding('select');return}
+   leaveNow(exit);return;
+ }
+ if(W.phase==='swap'||W.phase==='approach'){
+   W.atReady=W.tool==='hand';W.atRack=W.tool==='torch';W.phase='idle';W.target=null;
+ }
+ if(W.after){
+   const next=W.after;W.after=null;
+   if(next!==W.tool){swap(next);return;}
+ }
+ if(W.exit!==null&&W.exit!==undefined&&W.tool==='hand'){leaveNow(W.exit);return;}
+ if(W.phase==='work'){
+   if(W.cursor>=W.plan.length)finishDots();else pointCycle();
+ }else if(W.wantRun){
+   if(W.tool==='hand')swap('torch');else beginDots();
+ }else{
+   W.action=W.tool==='hand'?'夹爪就绪':'焊枪就绪 · 点击启动';M.running=false;M.started=false;uiDirty=true;
+ }
+}
+function weldTick(dt){
+ if(!M.running||M.estop||M.mode!=='auto')return;
+ let remain=dt*M.speed;
+ while(remain>1e-9&&M.running&&W.enabled){
+   if(!W.job){
+     if(!W.queue.length)schedule();
+     if(!W.queue.length)break;
+     const job=W.job=W.queue.shift();
+     job.t=0;job.from=W.pose.slice();job.fromQ=M.angles.slice();W.action=job.text;M.step=job.step;uiDirty=true;
+     job.begin?.();
+   }
+   const j=W.job,d=Math.min(remain,j.time-j.t);
+   remain-=d;j.t+=d;M.runtime+=d;
+   const t=ease(Math.min(1,j.t/j.time));
+   if(j.joints)setJointAngles(lerpPose(j.fromQ,j.joints,t));
+   if(j.to){
+      W.pose=lerpPose(j.from,j.to,t);
+      if(j.arc){
+        const theta=(j.arc.i-1+t)*Math.PI*2/(+$('density').value);
+        W.pose[0]=.744-.096-.102+.039*Math.cos(theta);
+        W.pose[2]=.004-.068+.039*Math.sin(theta);
+      }
+      setJointAngles(solveWeld(W.pose));
+   }
+   if(j.t>=j.time-1e-8){
+     j.end?.();W.job=null;uiDirty=true;
+     if(j.stop&&M.single&&!W.after&&W.exit===null)M.running=false;
+   }
+ }
+ if(W.enabled)weldCamera();
+}
+function weldCamera(force=false){
+ if(!W.cameraReady||inspection||!$('track').checked)return;
+ const x=W.pose[0],k=MathUtils.smoothstep(x,.005,.473);
+ if(force||chosenView!=='dock'){
+   W.tracking=true;setView('dock');W.tracking=false;
+ }
+ const key=k>.65?'plate':'dock'; if($('viewSelect').value!==key)$('viewSelect').value=key;
+ const from=[-.243,1.292,1.15,-.078,.997,.43,35.5],to=[1.045,1.514,.437,.743,1.02,.002,34];
+ const v=lerpPose(from,to,k);
+ const mid=4*k*(1-k);
+ camera.position.set(v[0],v[1]+.51*mid,v[2]+.49*mid);
+ controls.target.set(v[3],v[4]+.18*mid,v[5]);camera.lookAt(controls.target);
+ camera.fov=2*Math.atan(Math.tan((v[6]+mid*9)*DEG/2)*Math.max(1,1.46/camera.aspect))/DEG;
+ camera.updateProjectionMatrix();
+}
+function updateWeldUI(){
+ const on=W.enabled;
+ document.body.classList.toggle('welding',on);
+ const current=W.tool==='hand'?'夹爪':W.tool==='torch'?'点焊枪':'空磁吸盘';
+ const target=W.pending||W.after||W.target;
+ setText($('toolState'),target&&target!==W.tool?current+' → '+(target==='hand'?'夹爪':'点焊枪'):current,'loadedTool');
+ for(const [id,t] of [['getHand','hand'],['getTorch','torch']]){
+   $(id).classList.toggle('loaded',W.tool===t);$(id).classList.toggle('requested',target===t&&W.tool!==t);
+ }
+ $('programWeld').classList.toggle('on',on);$('weldPanel').hidden=!on;
+ setText($('countLabel'),on?'已点焊':'抓取计数','countLabel');
+ if(!on)return;
+ if(uiCache.program!=='weld'){
+   uiCache.program='weld';uiCache.step=-1;
+   $('programVideo').classList.remove('on');$('programSort').classList.remove('on');
+   $('feedSec').hidden=$('filmTools').hidden=true;
+   stepItems.forEach((row,i)=>{
+     row.children[1].textContent=W.steps[i];row.children[2].textContent=['左槽','脱开','右座','转场','圆','方','三角','六边','抬针','完成'][i];
+   });
+ }
+ const badge=W.action||'等待启动';
+ setText($('operation'),badge,'wOp');
+ setText($('progressW'),W.cursor+' / '+W.plan.length+' 点','wCount');
+ const bar=$('weldBar');if(bar.max!==W.plan.length)bar.max=W.plan.length;if(bar.value!==W.cursor)bar.value=W.cursor;
+ $('density').disabled=$('pattern').disabled=M.estop||W.phase!=='idle'||M.running;
+ setText($('hudTool'),current,'wTool');
+ const name=M.step>=4&&M.step<8?W.labels[M.step-4]+' · ':'';
+ setText($('hudAction'),M.estop?'急停':name+badge,'wStatus');
+ setText($('fastPlay'),M.running?'暂停':W.done?'再演示':'启动','wPlay');
+ setText($('fastSwap'),W.tool==='hand'?'换焊枪':'换夹爪','wSwap');
+ setText($('fastStop'),M.estop?'解除':'急停','wStop');
+}
+function initWeld(){
+ W.dotGeo=new CylinderGeometry(.0021,.0024,.00065,24);
+ W.dotMat=new MeshStandardMaterial({color:0xe49a42,metalness:.65,roughness:.27,emissive:0x7e3006});
+ W.flash=new Group();world.add(W.flash);
+ const glowMat=color=>new MeshBasicMaterial({color,toneMapped:false,transparent:true,depthWrite:false});
+ const spark=new Mesh(new SphereGeometry(.00265,24,16),glowMat(0xfff3bc));
+ const ring=new Mesh(new TorusGeometry(.00375,.00046,8,40),glowMat(0xff922a));
+ ring.rotation.x=Math.PI/2;
+ W.flash.add(spark,ring);W.pulse=0;W.flash.visible=false;
+ W.exit=null;W.cursor=0;
+ $('programWeld').onclick=()=>{if(!M.estop&&!W.enabled)requestTool('select')};
+ $('getHand').onclick=()=>requestTool('hand');$('getTorch').onclick=()=>requestTool('torch');
+ $('fastPlay').onclick=()=>M.running?onPause():onStart();
+ $('fastStop').onclick=toggleEstop;$('fastSwap').onclick=()=>requestTool(W.tool==='hand'?'torch':'hand');
+ for(const k of ['density','pattern'])$(k).onchange=()=>{resetDots();W.action='等待启动';M.runtime=0;M.step=W.tool==='hand'?0:2;uiDirty=true;};
+ $('track').onchange=()=>weldCamera(true);
+ $('lookAtTip').onclick=()=>{
+    setView(W.tool==='torch'&&W.pose[0]>.34?'closeTip':'dock');
+    if(W.tool==='torch'){
+      const p=W.needle.getWorldPosition(new Vector3());
+      controls.target.copy(p);camera.position.copy(p).add(new Vector3(.144,.155,.217));
+      camera.fov=fitFov(camera.aspect,29,1.46);camera.updateProjectionMatrix();controls.update();
+    }
+ };
+ controls.addEventListener('start',()=>{if(W.enabled)$('track').checked=false});
+}
+
+
 const film = {
-  enabled: params.get('program') !== 'sort', duration:51.803, moving:false,
+  enabled: params.get('program') === 'video', duration:51.803, moving:false,
   chapters:[[0,'料台上方'],[1.9,'九宫格上方'],[4.3,'抬升退回'],[8.1,'转向中间工位'],
     [15.5,'移向带端'],[19.2,'带端停留'],[23.5,'返回滑台'],[30.2,'第二次到带端'],
     [37.9,'返回滑台'],[44.6,'第三次到带端']],
@@ -3065,6 +3445,7 @@ function advanceFilm(dt){
   if(time>=end){M.running=false;uiDirty=true;}
 }
 function setProgram(video){
+  if(W.enabled){if(!M.estop)leaveWelding(video);return;}
   if(film.enabled===video)return;
   if(M.estop||M.running||M.push||M.part||M.placed.length||M.tween||M.mode==='manual'){
     showToast('请先复位并等待回零，再切换程序');return;
@@ -3074,6 +3455,8 @@ function setProgram(video){
   syncUI(true);
 }
 function syncProgram(){
+  updateWeldUI();
+  if(W.enabled)return;
   if(uiCache.program!==film.enabled){
     uiCache.program=film.enabled;
     $('programVideo').classList.toggle('on',film.enabled);
@@ -3203,7 +3586,7 @@ function beginPush(type, source) {
   return true;
 }
 function onAddBlock(type) {
-  if(film.enabled)return;
+  if(film.enabled||W.enabled)return;
   if (M.estop) { showToast('急停中 — 请先复位'); return; }
   M.selType = type;
   if (addBlock(type, true)) {
@@ -3214,7 +3597,7 @@ function onAddBlock(type) {
   syncUI();
 }
 function onPush() {
-  if(film.enabled)return;
+  if(film.enabled||W.enabled)return;
   if (M.estop) { showToast('急停中 — 请先复位'); return; }
   const type = M.selType;
   if (beginPush(type, 'manual')) showToast('推料：推出' + TYPE_CN[type] + '料块');
@@ -3365,12 +3748,17 @@ function enterStep(i) {
 }
 function advanceStep() {
   const next = (M.step + 1) % STEP_NAMES.length;
-  if (M.single) M.running = false;     // 单步：当前步结束即停，指针已指向下一步
+  if (M.single&&!W.pending) M.running = false;     // 单步：当前步结束即停，指针已指向下一步
   enterStep(next);
   uiDirty = true;
 }
 
 function updateMachine(dtReal) {
+  if(M.estop)return;
+  if(W.enabled){weldTick(dtReal);return;}
+  if(W.pending&&!M.push&&!M.tween&&(M.step===0&&!M.part||!M.started||M.mode==="manual"&&M.part?.state!=="held")){
+    const request=W.pending; W.pending=null; enterWelding(request);return;
+  }
   if(film.enabled && !M.estop && !M.tween){ advanceFilm(dtReal);return; }
   if (M.estop) { M.beltOn = false; return; }
 
@@ -3468,6 +3856,7 @@ function sensorTriggered() {
   return !!(M.part && M.part.state === 'belt' && M.part.z >= CV.pickZ - 0.004);
 }
 function robotIsMoving() {
+  if(W.enabled)return M.running&&!M.estop&&!!W.job;
   if(film.enabled)return M.running && film.moving && !M.estop;
   if (M.estop) return false;
   if (M.tween) return true;
@@ -3476,6 +3865,7 @@ function robotIsMoving() {
 
 /* ---- 复位 ---- */
 function resetAll(quiet = false) {
+  W.pending=null;
   M.estop = false;
   M.running = false;
   M.started = false;
@@ -3494,14 +3884,15 @@ function resetAll(quiet = false) {
   clearTray();
   M.selType = 'round';
   refillTubes();
-  for(const type of TYPES)for(const b of M.tubes[type].blocks)b.mesh.visible=!film.enabled;
+  for(const type of TYPES)for(const b of M.tubes[type].blocks)b.mesh.visible=!film.enabled&&!W.enabled;
   const from = M.angles.slice(), gripFrom = M.gripper;
   M.lastShape = null;
   M.gripper = 0;
   applyGripper();
   enterStep(0);
   M.tween=null;
-  if (film.enabled) sampleFilm(0);
+  if(W.enabled)weldReset();
+  else if (film.enabled) sampleFilm(0);
   else if (!poseNear(from, HOME_POSE, 0.05)) {
     M.tween = { from, to: HOME_POSE.slice(), t: 0, dur: CONFIG.timings.resetHome, gripFrom };
   } else {
@@ -3527,6 +3918,7 @@ function toggleEstop() {
 
 /* ---- 自动 / 手动 ---- */
 function setMode(mode) {
+  if(W.enabled){showToast('请先切换到空爪或码盘程序使用手动关节');return;}
   if (mode === M.mode) return;
   if (M.estop) { showToast('急停状态 — 请先复位'); return; }
   if (M.tween) { showToast('机器人正在回零，请稍候…'); return; }
@@ -3566,6 +3958,7 @@ function setMode(mode) {
 
 /* ---- 启动 / 暂停 / 单步 ---- */
 function onStart() {
+  if(W.enabled){weldStart();return;}
   if (M.estop) { showToast('急停中 — 请先复位或再次点击急停解除'); return; }
   if (M.mode === 'manual') { showToast('手动模式下请先切换到自动模式'); return; }
   if (M.tween) { showToast('机器人正在回零，请稍候…'); return; }
@@ -3585,6 +3978,7 @@ function onStart() {
   uiDirty = true;
 }
 function onPause() {
+  if(W.enabled&&!M.running){weldStart();return;}
   if (M.estop || M.mode !== 'auto') return;
   if (M.tween) return;
   if (M.running) {
@@ -3653,10 +4047,10 @@ function drawHMI() {
   g.strokeStyle = st[1]; g.lineWidth = 3; g.beginPath(); g.arc(356, 112, 16, 0, Math.PI * 2); g.stroke();
   // 抓取计数 / 运行时间
   card(14, 160, 182, 96);
-  label('抓取计数', 28, 181);
+  label(W.enabled?'点焊计数':'抓取计数', 28, 181);
   g.fillStyle = '#ffffff'; g.font = '700 46px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
   g.fillText(String(M.count).padStart(3, '0'), 28, 224);
-  g.fillStyle = '#7f93a8'; g.font = '600 16px "Microsoft YaHei", Arial, sans-serif'; g.fillText('件', 134, 232);
+  g.fillStyle = '#7f93a8'; g.font = '600 16px "Microsoft YaHei", Arial, sans-serif'; g.fillText(W.enabled?'点':'件', 134, 232);
   card(206, 160, 184, 96);
   label('运行时间', 220, 181);
   const rt = M.runtime;
@@ -3667,7 +4061,7 @@ function drawHMI() {
   card(14, 266, 376, 66);
   label('当前步序', 28, 284);
   g.fillStyle = '#d6e7ff'; g.font = '700 23px "Microsoft YaHei", Arial, sans-serif'; g.textBaseline = 'middle';
-  g.fillText(String(M.step + 1).padStart(2, '0') + ' · ' + (film.enabled?film.chapters[M.step][1]:STEP_NAMES[M.step]), 28, 310);
+  g.fillText(String(M.step + 1).padStart(2, '0') + ' · ' + (W.enabled?W.steps[M.step]:film.enabled?film.chapters[M.step][1]:STEP_NAMES[M.step]), 28, 310);
   // 速度 / 模式 / 单步
   card(14, 342, 376, 52);
   g.fillStyle = '#9cb2c8'; g.font = '600 17px "Microsoft YaHei", Arial, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
@@ -3888,6 +4282,7 @@ function syncUI(force = false) {
   else if (M.mode === 'manual') st = ['manual', '手动模式'];
   else if (M.tween) st = ['reset', '回零中'];
   else if (M.running) st = ['run', '运行中'];
+  else if (W.enabled&&W.done) st=['run','已完成'];
   else if (M.started) st = ['pause', '已暂停'];
   else st = ['idle', '待机'];
   const pill = $('statePill');
@@ -4163,6 +4558,13 @@ document.getElementById('btnDoors').addEventListener('click', () => toggleDoors(
    ===================================================================== */
 const _q = new Quaternion();
 function updateVisuals() {
+  W.flash.visible=W.enabled&&M.running&&!M.estop&&W.job?.text==='点焊停留';
+  if(W.flash.visible){
+    const u=clamp(W.job.t/W.job.time,0,1);
+    W.pulse=MathUtils.smoothstep(u,0,.25)*(1-MathUtils.smoothstep(u,.56,1));
+    W.flash.children[0].material.opacity=W.pulse;
+    W.flash.children[1].material.opacity=.82*W.pulse;
+  }
   // 手爪开合
   applyGripper();
 
@@ -4315,19 +4717,29 @@ for(let k=0;k<10;k++){
  const t=k*Math.PI/5;cyl(driver,steel,.048*Math.cos(t),-.006,.048*Math.sin(t),.0038,.01,'y',8)
 }
 cyl(driver,iron,0,.022,0,.042,.047)
-cyl(driver,bronze,0,.043,0,.0423,.009)
-cyl(driver,rim,0,.055,0,.041,.014)
-cyl(driver,lip,0,.067,0,.0435,.013)
-for(const x of [-.011,.011])for(const y of [.026,.05])cyl(driver,socket,x,y,-.040,.0034,.0028,'z',18)
-for(const y of [.015,.035,.054]){
+cyl(driver,bronze,0,.04275,0,.0423,.0085)
+// 磁吸盘与工具盘分离时露出的接触面
+cyl(driver,socket,0,.0472,0,.030,.0003)
+cyl(driver,steel,0,.04735,0,.016,.0003)
+const hand=G(j6);hand.name='detachableHand'
+cyl(hand,rim,0,.05475,0,.041,.0125)
+cyl(hand,lip,0,.067,0,.0435,.013)
+for(const x of [-.011,.011])for(const y of [.016,.033])cyl(driver,socket,x,y,-.040,.0034,.0028,'z',18)
+for(const y of [.009,.024,.039]){
  cyl(driver,steel,.045,y,-.011,.007,.018,'x',6)
  cyl(driver,al,.057,y,-.011,.006,.009,'x')
  cyl(driver,rim,.062,y,-.011,.005,.006,'x',14)
 }
-box(driver,al,0,.092,0,.069,.037,.046,.003)
-box(driver,iron,0,.115,0,.084,.01,.05,.001)
+cyl(hand,steel,0,.082,0,.0175,.019)
+cyl(hand,steel,0,.04825,0,.031,.0005)
+cyl(hand,iron,0,.04775,0,.014,.0005)
+for(let n=0;n<8;n++){
+ const a=n*Math.PI/4; cyl(hand,socket,.024*Math.cos(a),.04775,.024*Math.sin(a),.0026,.0005,'y',8)
+}
+box(hand,al,0,.099,0,.069,.018,.046,.003)
+box(hand,iron,0,.115,0,.084,.01,.05,.001)
 for(const s of [-1,1]){
- const finger=G(driver,s*.032,0,0);finger.name=s<0?"fingerL":"fingerR"; RJ[finger.name]=finger
+ const finger=G(hand,s*.032,0,0);finger.name=s<0?"fingerL":"fingerR"; RJ[finger.name]=finger
  box(finger,steel,-s*.006,.107,0,.019,.016,.047,.001)
  bolt(finger,-s*.013,.098,-.023,.54,'-z')
  box(finger,al,s*.007,.14,0,.015,.049,.052,.0012)
@@ -4416,14 +4828,13 @@ cutout.absarc(-.068,.006,.03325,-2.335, -.806,true)
 cutout.lineTo(-.045,-depth);cutout.lineTo(half,-depth);cutout.lineTo(half,depth);cutout.lineTo(-half,depth);cutout.closePath()
 cutout.holes.push(roundPath(.033,.072,.001))
 plate(stand,cutout,al,0,height,0,.008,.0006)
-box(stand,al,0,height-.0095,0,.328,.003,.142,.0007)
-box(stand,well,-.068,height-.0068,.045,.045,.003,.052,.001)
-cyl(stand,well,-.068,height-.0067,-.006,.033,.003)
+// 开口槽留出夹具颈部的侧向进出空间，焊枪座下保留支承面。
+cyl(stand,well,.072,height-.002,0,.033,.004)
 for(const i of [-1,1])for(const j of [-1,1]){post(stand,i*.149,j*.057,height-.011);bolt(stand,i*.149,height,j*.057,1.13)}
 cyl(stand,steel,-.001,height+.009,-.038,.009,.018)
 cyl(stand,lip,-.001,height+.027,-.038,.009,.019,'y',36,.00045)
 const quick=G(stand,.072,height,0)
-box(quick,steel,0,.0001,.065,.052,.006,.114,.001)
+box(quick,steel,0,.003,.065,.052,.006,.114,.001)
 
 const mount=new L.Shape();mount.absarc(0,0,.032,0,Math.PI*2,false)
 mount.holes.push(roundPath(.015))
@@ -4440,6 +4851,7 @@ box(quick,steel,0,.011,.064,.039,.014,.018,.002)
 for(const x of [-.015,.015])bolt(quick,x,.012,.073,.41,'z')
 box(quick,black,0,.011,.078,.024,.009,.012,.001)
 for(let i=0;i<4;i++)tube(quick,[blue,iron,black,mat(0x873d24)][i],.00073,[[-.008+i*.004,.012,.078],[-.014+i*.008,.013,.086],[.014-i*.001,.008,.095+i*.002],[.006,.004,.107]])
+cyl(quick,steel,0,-.004,.102,.0046,.008)
 for(let i=0;i<32;i++)cyl(quick,i%2?steel:rim,0,-.009-i*.002,.102,.0031,.002)
 cyl(quick,steel,0,-.096,.102,.0063,.054)
 cyl(quick,lip,0,-.132,.102,.00025,.018,'y',32,.006)
@@ -4486,11 +4898,7 @@ frame.traverse(m=>{
 const belt=mat(0x245342,.08,.66)
 for(const z of [-.465,.465]){
  cyl(proto,belt,-.44,.853,z,.0257,.268,'x',52)
- for(const s of [-1,1]){
-  const x=-.44+s*.15
-  box(proto,al,x,.855,z,.031,.059,.071,.013)
-  bolt(proto,x,.853,z+Math.sign(z)*.0354,.83,z<0?'-z':'z')
- }
+
 }
 for(const z of [.215,.31,.072]){
  for(const side of [-1,1]){
@@ -4512,7 +4920,7 @@ for(const s of [-1,1])bolt(robot,s*.025,.103,-.217,.5,'-z')
 
 cyl(robot,al,0,.022,0,.1426,.021,'y',96)
 cyl(robot,white,0,.137,0,.123,.0095,'y',64)
-box(robot,al,0,-.029,0,.277,.0585,.277,.004)
+
 const light=new L.RectAreaLight(0xfffefd,3.1,1.35,.25)
 light.position.set(.2,2.65,.58);light.lookAt(0,.86,0);scene.add(light)
 scene.environmentIntensity=.62
@@ -4525,12 +4933,12 @@ get('bench').traverse(m=>{
 const brushed=(m,amount)=>{
  m.customProgramCacheKey=()=>String(amount)+'-review'
  m.onBeforeCompile=sh=>{
- sh.vertexShader='varying vec3 refPos;\n'+sh.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nrefPos=(modelMatrix*vec4(transformed,1.)).xyz;')
- sh.fragmentShader='varying vec3 refPos;\n'+sh.fragmentShader.replace('#include <opaque_fragment>',`
+ sh.vertexShader='varying vec3 refPos, localGrain;\n'+sh.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\nlocalGrain=transformed;refPos=(modelMatrix*vec4(transformed,1.)).xyz;')
+ sh.fragmentShader='varying vec3 refPos, localGrain;\n'+sh.fragmentShader.replace('#include <opaque_fragment>',`
  vec3 polishNormal=inverseTransformDirection(normal,viewMatrix);
  vec3 specRay=reflect(normalize(refPos-cameraPosition),polishNormal);
  float highlight=exp(-pow(abs(refPos.x-0.34*refPos.z+.47*specRay.x)*2.5,2.));
- float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))))-.5;
+ float grooves=dot(localGrain,vec3(74.,397.,551.)); float grain=.29*sin(grooves*6.283185)*(1.-smoothstep(.08,.48,fwidth(grooves)));
  float softband = .55+.45*sin(refPos.z*7.+refPos.x*9.+specRay.x*2.);
  float darkband = exp(-pow(abs(refPos.z+.4*refPos.x+.15*specRay.x)*5.,2.));
  float bounce=abs(dot(polishNormal,normalize(vec3(.29,.78,-.38))));
@@ -4574,11 +4982,11 @@ for(let i=0;i<8;i++){
  const theta=(i+.5)*Math.PI/4
  cyl(quick,socket,.0225*Math.cos(theta),.0231,.0225*Math.sin(theta),.0019,.0003,'y',16)
 }
-for(const h of [.015,.035,.054]){
+for(const h of [.009,.024,.039]){
  cyl(driver,al,.050,h,-.024,.006,.016,'z',12)
  cyl(driver,rim,.050,h,-.032,.0055,.004,'z',18)
 }
-box(proto,steel,-.59,.911,.314,.005,.045,.036,.002)
+
 const railStripe=mat(0x626361)
 for(const sign of [-1,1]){
  box(proto,steel,-.676+sign*.019,1.134,.024,.004,.729,.042,.001)
@@ -4591,12 +4999,24 @@ for(const y of [1.027,1.065]){
 }
 brushed(well,'0.69');brushed(lip,'1.04')
 tray.name="tray";fixture.name="worktable";stand.name="toolstand";slide.name="slide"
-for(const group of [tray,fixture,stand,slide])mergeStaticGroup(group)
+quick.name='spotTorch'
+mergeStaticGroup(quick)
+for(const group of [tray,fixture,stand,slide])mergeStaticGroup(group,{stopGroups:new Set([quick])})
+Object.assign(W,{hand,quick,stand,fixture,wing})
+W.needle=G(quick,0,-.141,.102)
+W.needle.name='needleTip'
+
 mergeStaticGroup(proto,{stopGroups:new Set([tray,fixture,stand,slide])})
 // 每个旋转轴和两个夹指单独合批，软管和屏幕保留独立更新。
-const movable=[j1,j2,j3,j4,j5,j6,RJ.fingerL,RJ.fingerR]
+const movable=[j1,j2,j3,j4,j5,j6,hand,RJ.fingerL,RJ.fingerR]
 const batches={stopGroups:new Set(movable),skipMeshes:retained}
 for(const root of [robot,...movable])mergeStaticGroup(root,batches)
+for(const root of [hand,quick,driver])root.traverse(o=>{
+ if(!o.isMesh||o.material.transparent)return
+ const geo=o.geometry
+ if(!geo.boundingSphere)geo.computeBoundingSphere()
+ if(geo.boundingSphere.radius>.019)o.castShadow=true
+})
 scene.updateMatrixWorld(true)
  // 沿 ±X 夹持。按凹口边缘与工件截面求接触位置，避免圆料悬空。
  const point=V(),finger=RJ.fingerR
@@ -4621,10 +5041,14 @@ scene.updateMatrixWorld(true)
 
 /* ---- 初始化 ---- */
 installWorkcell();
+initWeld();
 resetAll(true);           // 静默复位：阶段进到“待机”，计数 / 时间清零
 syncSlidersFromAngles();
 syncUI(true);
 const presets={
+dock:[-.225,1.253,1.066,-.084,.98,.412,34],
+plate:[1.088,1.503,.446,.752,1.014,.001,32],
+closeTip:[1.1,1.39,.41,.742,1.013,.003,20],
 front:[.079,2.468,3.58,0,1.002,0,26.2],
 side:[2.45,1.642,-.155,0,1.02,0,40.4],
 station:[-.394,1.592,1.488,-.393,1.021,.315,43],
@@ -4635,6 +5059,7 @@ function presetFov(){
  return 2*Math.atan(Math.tan(presets[chosenView][6]*Math.PI/360)*Math.max(1,1707/1280/camera.aspect))*180/Math.PI;
 }
 function setView(key){
+ if(!W.tracking)$('track').checked=false;
  if(inspection)inspectBay('exit');
  controls.enableDamping=false;controls.update();controls.enableDamping=true;
  chosenView=key;
@@ -4677,7 +5102,8 @@ $('match').onkeydown=e=>{
  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();showReference(comparison+(e.key==='ArrowRight'?1:-1))}
 };
 
-window.__app = {setView,
+W.cameraReady=true;if(W.enabled)weldCamera(true);
+window.__app = {W,solveWeld,requestTool,setView,
   inspectBay, film, setProgram, CONFIG, M, POCKETS, HOME_POSE, PICK_POSE, PICK_ABOVE_POSE, FEEDER, TYPES, TYPE_CN, DOORS, toggleDoors,
   solveIK, setJointAngles, resetAll, setMode, onStart, onPause, onStop, toggleEstop, triggerHMI, HMI, pickHMI,
   onAddBlock, onPush, beginPush, camera, controls, scene, renderer, RJ, composer, keyLight, composerTarget, setQuality,

@@ -9,7 +9,7 @@ try{
   const page=await browser.newPage(), errors=[];
   page.on('pageerror',e=>errors.push(String(e)));
   page.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
-  await page.goto(new URL('../abb-robot-workcell.html?test=1',import.meta.url).href);
+  await page.goto(new URL('../abb-robot-workcell.html?program=video&test=1',import.meta.url).href);
   await page.waitForFunction(()=>window.__ready);
   const result=await page.evaluate(()=>{
     const a=__app, {RJ,M}=a, hose=a.scene.getObjectByName('robotHose');
